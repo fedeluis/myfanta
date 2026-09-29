@@ -1,0 +1,186 @@
+"""Studio mode: Excel import, MyFanta CSV validation and sorting."""
+
+import math
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from ..constants import (
+    CSV_COLUMNS,
+    FVM_SOURCE_BUDGET,
+    MAX_MAXIMO_PERCENT,
+    MIN_MAXIMO_PERCENT,
+    PLAYER_COLUMNS,
+    POSITION_SHEETS,
+)
+from ..settings import FasciaScale, read_fascia_scale, read_league_budget
+
+
+def _scale_fvm_for_budget(values: pd.Series, budget: float) -> pd.Series:
+    """Rescale FVM values from the source budget to the league budget.
+
+    Non-numeric values raise an error; missing values stay missing and every
+    other value is rounded up after scaling.
+    """
+    try:
+        numeric_values = pd.to_numeric(values, errors="raise")
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError("La colonna FVM deve contenere valori numerici.") from error
+
+    scaled_values = (
+        numeric_values.to_numpy(dtype="float64", na_value=np.nan)
+        * budget
+        / FVM_SOURCE_BUDGET
+    )
+    present = ~np.isnan(scaled_values)
+    if not bool(np.isfinite(scaled_values[present]).all()):
+        raise ValueError("La colonna FVM contiene valori numerici non validi.")
+
+    ceiled = np.ceil(scaled_values)
+    if present.all():
+        return pd.Series(ceiled.astype("int64"), index=values.index)
+    return pd.Series(pd.array(ceiled, dtype="Int64"), index=values.index)
+
+
+def create_studio_csvs(
+    excel_path: Path,
+    fascia_scale: FasciaScale | None = None,
+) -> list[Path]:
+    """Import all player sheets and save normalized CSV files beside the workbook."""
+    if fascia_scale is None:
+        fascia_scale = read_fascia_scale()
+    budget = read_league_budget()
+    frames: dict[str, pd.DataFrame] = {}
+
+    with pd.ExcelFile(excel_path) as workbook:
+        missing_sheets = [sheet for sheet in POSITION_SHEETS if sheet not in workbook.sheet_names]
+        if missing_sheets:
+            raise ValueError(
+                f"Nel file Excel mancano i fogli: {', '.join(missing_sheets)}."
+            )
+
+        for sheet in POSITION_SHEETS:
+            source = workbook.parse(sheet_name=sheet, header=1)
+            missing_columns = [column for column in PLAYER_COLUMNS if column not in source.columns]
+            if missing_columns:
+                raise ValueError(
+                    f"Nel foglio {sheet} mancano le colonne: {', '.join(missing_columns)}."
+                )
+
+            frame = source.loc[:, PLAYER_COLUMNS].copy()
+            try:
+                frame["FVM"] = _scale_fvm_for_budget(frame["FVM"], budget)
+            except ValueError as error:
+                raise ValueError(f"Nel foglio {sheet}: {error}") from error
+            frame["Fascia"] = pd.Categorical(
+                [1] * len(frame), categories=fascia_scale.values, ordered=True
+            )
+            frame["Appunti"] = pd.Series("", index=frame.index, dtype="string")
+            frame["Massimo"] = 1
+            frames[sheet] = frame.loc[:, CSV_COLUMNS]
+
+    output_dir = Path(excel_path).resolve().parent
+    timestamp = datetime.now()
+    while any(
+        (output_dir / f"MyFanta_{sheet}_{timestamp:%y%m%d_%H%M%S}.csv").exists()
+        for sheet in POSITION_SHEETS
+    ):
+        timestamp += timedelta(seconds=1)
+
+    output_paths = []
+    for sheet, frame in frames.items():
+        output_path = output_dir / f"MyFanta_{sheet}_{timestamp:%y%m%d_%H%M%S}.csv"
+        frame.to_csv(output_path, index=False, encoding="utf-8")
+        output_paths.append(output_path)
+    return output_paths
+
+
+def _invalid_fascia_message(fascia_scale: FasciaScale) -> str:
+    values = fascia_scale.values
+    if values and list(values) == list(range(values[0], values[-1] + 1)):
+        return (
+            "La colonna Fascia deve contenere valori "
+            f"da {values[0]} a {values[-1]}."
+        )
+    return (
+        "La colonna Fascia deve contenere uno dei valori: "
+        + ", ".join(str(value) for value in values)
+        + "."
+    )
+
+
+def read_studio_csv(
+    csv_path: Path,
+    fascia_scale: FasciaScale | None = None,
+) -> pd.DataFrame:
+    """Read and validate a MyFanta CSV, restoring the Fascia enum column."""
+    if fascia_scale is None:
+        fascia_scale = read_fascia_scale()
+
+    frame = pd.read_csv(csv_path, keep_default_na=False)
+    missing_columns = [
+        column
+        for column in CSV_COLUMNS
+        if column != "Massimo" and column not in frame.columns
+    ]
+    if missing_columns:
+        raise ValueError(f"Nel file CSV mancano le colonne: {', '.join(missing_columns)}.")
+
+    frame = frame.loc[
+        :, [column for column in CSV_COLUMNS if column in frame.columns]
+    ].copy()
+    try:
+        numeric_values = pd.to_numeric(frame["Fascia"], errors="raise")
+        fascia_values = numeric_values.astype("int64")
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError(_invalid_fascia_message(fascia_scale)) from error
+
+    if not (numeric_values == fascia_values).all() or not fascia_values.isin(
+        fascia_scale.values
+    ).all():
+        raise ValueError(_invalid_fascia_message(fascia_scale))
+
+    frame["Fascia"] = pd.Categorical(
+        fascia_values, categories=fascia_scale.values, ordered=True
+    )
+    frame["Appunti"] = frame["Appunti"].astype("string")
+
+    if "Massimo" not in frame.columns:
+        frame["Massimo"] = MIN_MAXIMO_PERCENT
+    else:
+        try:
+            frame["Massimo"] = pd.to_numeric(frame["Massimo"], errors="raise")
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError("La colonna Massimo deve contenere numeri.") from error
+        if not all(math.isfinite(float(value)) for value in frame["Massimo"]):
+            raise ValueError("La colonna Massimo deve contenere numeri validi.")
+
+    if not frame["Massimo"].between(
+        MIN_MAXIMO_PERCENT, MAX_MAXIMO_PERCENT
+    ).all():
+        raise ValueError(
+            "La colonna Massimo deve contenere percentuali da 1 a 100."
+        )
+
+    frame = frame.loc[:, CSV_COLUMNS]
+    return frame
+
+
+def sort_studio_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """Sort studio rows by descending Fascia and then descending numeric FVM."""
+    sorted_frame = frame.copy()
+    sorted_frame["_FVM_sort"] = pd.to_numeric(
+        sorted_frame["FVM"], errors="coerce"
+    )
+    sorted_frame["_original_order"] = range(len(sorted_frame))
+    return (
+        sorted_frame.sort_values(
+            by=["Fascia", "_FVM_sort", "_original_order"],
+            ascending=[False, False, True],
+            na_position="last",
+        )
+        .drop(columns=["_FVM_sort", "_original_order"])
+        .reset_index(drop=True)
+    )

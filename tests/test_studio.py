@@ -1,0 +1,206 @@
+import math
+import tempfile
+import unittest
+from pathlib import Path
+
+import pandas as pd
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication
+
+from myfanta.constants import CSV_COLUMNS, POSITION_SHEETS
+from myfanta.data.studio import (
+    create_studio_csvs,
+    read_studio_csv,
+    sort_studio_frame,
+)
+from myfanta.settings import FasciaScale, read_league_budget
+from myfanta.ui.models import StudioTableModel
+
+
+FASCIA_SCALE = FasciaScale(
+    {
+        1: "altro",
+        2: "low cost 2",
+        3: "low cost 1",
+        4: "jolly 2",
+        5: "buono",
+        6: "scommessa",
+        7: "medio",
+        8: "sorpresa",
+        9: "jolly 1",
+        10: "ottimo",
+        11: "semitop",
+        12: "top",
+    }
+)
+
+
+def setUpModule() -> None:
+    global app  # noqa: PLW0603 - keep a single QApplication for Qt model tests
+    app = QApplication.instance() or QApplication([])
+
+
+def make_studio_frame() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "Nome": ["Giocatore", "Altro"],
+            "Squadra": ["ABC", "DEF"],
+            "Qt.A": [7, 8],
+            "FVM": [12, 10],
+            "Fascia": pd.Categorical(
+                [1, 1], categories=FASCIA_SCALE.values, ordered=True
+            ),
+            "Massimo": [1, 1],
+            "Appunti": pd.Series(["", ""], dtype="string"),
+        }
+    )
+
+
+class StudioDataTests(unittest.TestCase):
+    def test_excel_import_creates_csv_for_each_position(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            workbook_path = Path(temp_dir) / "quotazioni.xlsx"
+            with pd.ExcelWriter(workbook_path, engine="openpyxl") as writer:
+                for sheet in POSITION_SHEETS:
+                    pd.DataFrame([["Riga da ignorare"]]).to_excel(
+                        writer, sheet_name=sheet, header=False, index=False
+                    )
+                    pd.DataFrame(
+                        [
+                            {
+                                "Nome": "Giocatore",
+                                "Squadra": "ABC",
+                                "Qt.A": 7,
+                                "FVM": 12.5,
+                                "Colonna extra": "da escludere",
+                            }
+                        ]
+                    ).to_excel(writer, sheet_name=sheet, startrow=1, index=False)
+
+            csv_paths = create_studio_csvs(workbook_path, FASCIA_SCALE)
+
+            expected_fvm = math.ceil(12.5 * read_league_budget() / 1000)
+            self.assertEqual(len(csv_paths), 4)
+            for sheet, csv_path in zip(POSITION_SHEETS, csv_paths):
+                self.assertRegex(
+                    csv_path.name,
+                    rf"^MyFanta_{sheet}_\d{{6}}_\d{{6}}\.csv$",
+                )
+                frame = read_studio_csv(csv_path, FASCIA_SCALE)
+                self.assertEqual(list(frame.columns), list(CSV_COLUMNS))
+                self.assertEqual(frame.loc[0, "Nome"], "Giocatore")
+                self.assertEqual(frame.loc[0, "Squadra"], "ABC")
+                self.assertEqual(frame.loc[0, "Qt.A"], 7)
+                self.assertEqual(int(frame.loc[0, "FVM"]), expected_fvm)
+                self.assertEqual(int(frame.loc[0, "Fascia"]), 1)
+                self.assertEqual(frame.loc[0, "Appunti"], "")
+                self.assertEqual(frame.loc[0, "Massimo"], 1)
+
+    def test_table_model_edits_fascia_massimo_appunti(self) -> None:
+        model = StudioTableModel(make_studio_frame(), FASCIA_SCALE)
+        fascia_index = model.index(0, 4)
+        massimo_index = model.index(0, 5)
+        appunti_index = model.index(0, 6)
+
+        self.assertTrue(model.setData(fascia_index, 3, Qt.ItemDataRole.EditRole))
+        self.assertEqual(model.data(fascia_index), "low cost 1")
+        self.assertTrue(model.setData(fascia_index, 5, Qt.ItemDataRole.EditRole))
+        self.assertEqual(model.data(fascia_index), "buono")
+        self.assertFalse(model.setData(fascia_index, 13, Qt.ItemDataRole.EditRole))
+        self.assertFalse(model.setData(fascia_index, 1.5, Qt.ItemDataRole.EditRole))
+
+        self.assertTrue(model.setData(massimo_index, 1.5, Qt.ItemDataRole.EditRole))
+        self.assertEqual(model.to_dataframe().loc[0, "Massimo"], 1.5)
+        self.assertFalse(model.setData(massimo_index, 101, Qt.ItemDataRole.EditRole))
+        self.assertFalse(model.setData(massimo_index, 0, Qt.ItemDataRole.EditRole))
+
+        self.assertTrue(
+            model.setData(appunti_index, "Da osservare", Qt.ItemDataRole.EditRole)
+        )
+        self.assertEqual(model.to_dataframe().loc[0, "Appunti"], "Da osservare")
+
+        self.assertFalse(model.setData(model.index(0, 0), "Altro", Qt.ItemDataRole.EditRole))
+
+    def test_apply_value_to_rows(self) -> None:
+        model = StudioTableModel(make_studio_frame(), FASCIA_SCALE)
+
+        self.assertTrue(model.apply_value_to_rows([0, 1], "Fascia", 7))
+        frame = model.to_dataframe()
+        self.assertEqual([int(value) for value in frame["Fascia"]], [7, 7])
+
+        self.assertTrue(model.apply_value_to_rows([0, 1], "Massimo", 25))
+        self.assertEqual(model.to_dataframe()["Massimo"].tolist(), [25, 25])
+
+        self.assertFalse(model.apply_value_to_rows([0], "Massimo", 0))
+        self.assertFalse(model.apply_value_to_rows([5], "Fascia", 7))
+        self.assertFalse(model.apply_value_to_rows([0], "Nome", "X"))
+        self.assertFalse(model.apply_value_to_rows([], "Fascia", 7))
+
+    def test_legacy_csv_gets_default_massimo(self) -> None:
+        legacy_columns = [column for column in CSV_COLUMNS if column != "Massimo"]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            csv_path = Path(temp_dir) / "MyFanta_Portieri_legacy.csv"
+            pd.DataFrame(
+                [["Giocatore", "ABC", 7, 12.5, 1, ""]],
+                columns=legacy_columns,
+            ).to_csv(csv_path, index=False)
+
+            frame = read_studio_csv(csv_path, FASCIA_SCALE)
+
+            self.assertEqual(frame.loc[0, "Massimo"], 1)
+            self.assertEqual(list(frame.columns), list(CSV_COLUMNS))
+
+    def test_csv_import_rejects_invalid_fascia(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            csv_path = Path(temp_dir) / "MyFanta_Portieri_test.csv"
+            for invalid_value in (13, 0, 1.5, "non valida"):
+                with self.subTest(fascia=invalid_value):
+                    pd.DataFrame(
+                        [["Giocatore", "ABC", 7, 12.5, invalid_value, 1, ""]],
+                        columns=CSV_COLUMNS,
+                    ).to_csv(csv_path, index=False)
+
+                    with self.assertRaisesRegex(ValueError, "Fascia"):
+                        read_studio_csv(csv_path, FASCIA_SCALE)
+
+    def test_csv_import_rejects_out_of_range_massimo(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            csv_path = Path(temp_dir) / "MyFanta_Portieri_test.csv"
+            for invalid_value in (0, 101):
+                with self.subTest(massimo=invalid_value):
+                    pd.DataFrame(
+                        [["Giocatore", "ABC", 7, 12.5, 1, invalid_value, ""]],
+                        columns=CSV_COLUMNS,
+                    ).to_csv(csv_path, index=False)
+
+                    with self.assertRaisesRegex(ValueError, "Massimo"):
+                        read_studio_csv(csv_path, FASCIA_SCALE)
+
+    def test_sort_studio_frame_orders_by_fascia_then_fvm(self) -> None:
+        frame = make_studio_frame()
+        frame.loc[0, "Fascia"] = 3
+        frame.loc[1, "Fascia"] = 9
+        extra = pd.DataFrame(
+            {
+                "Nome": ["Terzo", "Quarto"],
+                "Squadra": ["GHI", "JKL"],
+                "Qt.A": [5, 4],
+                "FVM": [20, 30],
+                "Fascia": pd.Categorical(
+                    [9, 1], categories=FASCIA_SCALE.values, ordered=True
+                ),
+                "Massimo": [1, 1],
+                "Appunti": pd.Series(["", ""], dtype="string"),
+            }
+        )
+        frame = pd.concat([frame, extra], ignore_index=True)
+
+        sorted_frame = sort_studio_frame(frame)
+
+        self.assertEqual(
+            sorted_frame["Nome"].tolist(), ["Terzo", "Altro", "Giocatore", "Quarto"]
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
