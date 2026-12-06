@@ -1,6 +1,5 @@
-# My tests
-tests/
-data/
+# folder containing data files generated during runtime
+/data/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
