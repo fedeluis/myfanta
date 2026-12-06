@@ -37,28 +37,38 @@ chiave-valore esistenti (modificabili) e permette di aggiungerne di nuove con
 **Aggiungi coppia**. I valori numerici vengono salvati come numeri, gli altri come
 testo. Le chiavi vuote o duplicate vengono segnalate al salvataggio. Le modifiche
 alla composizione della squadra e alle fasce hanno effetto al prossimo avvio,
-mentre il budget viene riletto a ogni importazione e a ogni apertura dell'asta.
+mentre il budget viene riletto a ogni importazione, salvataggio in Studio e
+apertura dell'asta.
 
 ## Modalità Studio
 
-In modalità **Studio**, seleziona il file Excel delle quotazioni. L'app crea accanto
-al file quattro CSV (`MyFanta_<ruolo>_<data_ora>.csv`) e permette di aprirne uno
-per modificare Fascia, Appunti e Massimo. Puoi cercare per nome, selezionare più
-righe con Ctrl/Shift e applicare a tutte la stessa Fascia o lo stesso Massimo.
-Massimo parte da 1 ed è espresso in percentuale (1-100). Al salvataggio le righe
-vengono ordinate per Fascia decrescente e, a parità di fascia, per FVM decrescente.
+In modalità **Studio**, seleziona un CSV di studio già creato per riprendere il
+lavoro, oppure il file Excel delle quotazioni. Nel secondo caso l'app crea accanto
+al file quattro CSV (`MyFanta_<ruolo>_<data_ora>.csv`) e permette di aprirne uno.
+Puoi modificare Fascia e Appunti e scegliere tra **Perc. massima** e **Val. massimo**.
+La percentuale va da 0 a 100, con una cifra decimale inseribile con virgola o punto;
+i crediti sono interi da 0 al budget. Puoi cercare per nome, selezionare più righe
+con Ctrl/Shift e applicare a tutte lo stesso valore.
+
+Il CSV salva entrambe le rappresentazioni: al salvataggio quella non selezionata
+viene ricalcolata per tutte le righe usando il budget corrente. I crediti sono
+arrotondati all'intero più vicino (i mezzi per eccesso), senza superare il budget;
+la percentuale calcolata dai crediti è arrotondata a una cifra decimale. Cambiare
+modalità può quindi causare differenze dovute agli arrotondamenti. I CSV creati
+prima dell'aggiunta della colonna crediti non sono compatibili e vanno rigenerati.
+Le righe vengono ordinate per Fascia decrescente e, a parità di fascia, per FVM decrescente.
 Nei CSV iniziali il FVM viene proporzionato dal budget di riferimento di 1000 a
 quello impostato in `conf/regole_lega.json`, arrotondando il risultato per eccesso.
-Dopo il primo salvataggio il pulsante diventa **Salva e chiudi** e consente di
-passare a un altro CSV.
+Dopo il primo salvataggio, **Salva e chiudi** torna alla schermata iniziale,
+mentre **Salva e apri altro** permette di selezionare un altro CSV.
 
 ## Modalità Asta
 
 In modalità **Asta**, le colonne e i posti disponibili sono letti da
 `conf/composizione_squadra.json`; gli acquisti sono registrati in
 `data/lista_giocatori.csv`. Premi **Apri CSV** sotto al ruolo desiderato e seleziona
-il CSV di studio corrispondente. La colonna Massimo mostra il limite in crediti
-calcolato come percentuale del budget in `conf/regole_lega.json`. **Acquista**
+il CSV di studio corrispondente. La colonna **Val. massimo** mostra i crediti
+salvati nel CSV, senza ricalcolarli se il budget è cambiato. **Acquista**
 chiede la spesa, **Elimina** rimuove il giocatore dal CSV di studio; **Salva**
 applica le modifiche e aggiorna la rosa. La finestra non consente di superare il
 numero di posti configurato per il ruolo e mostra la spesa del ruolo e il budget

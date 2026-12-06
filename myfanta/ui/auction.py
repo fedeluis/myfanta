@@ -97,6 +97,7 @@ class AuctionCsvDialog(QDialog):
         self.table.setHorizontalHeaderLabels(
             ["Acquisto", "Elimina", *CSV_COLUMNS]
         )
+        self.table.setColumnHidden(2 + CSV_COLUMNS.index("Massimo"), True)
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(False)
         self.table.verticalHeader().setVisible(False)
@@ -106,12 +107,11 @@ class AuctionCsvDialog(QDialog):
             2 + CSV_COLUMNS.index("Appunti"), QHeaderView.ResizeMode.Stretch
         )
         header_item = self.table.horizontalHeaderItem(
-            2 + CSV_COLUMNS.index("Massimo")
+            2 + CSV_COLUMNS.index("Massimo_crediti")
         )
         if header_item is not None:
-            header_item.setToolTip(
-                "Massimo in crediti: percentuale × budget / 100."
-            )
+            header_item.setText("Val. massimo")
+            header_item.setToolTip("Crediti massimi salvati nel CSV di Studio.")
         self.table.setColumnWidth(0, 120)
         self.table.setColumnWidth(1, 80)
         layout.addWidget(self.table)
@@ -192,8 +192,6 @@ class AuctionCsvDialog(QDialog):
             return ""
         if column == "Fascia":
             return self._fascia_scale.labels[int(value)]
-        if column == "Massimo":
-            return format_credits(float(value) * self._budget / 100)
         return str(value)
 
     def _render_table(self) -> None:

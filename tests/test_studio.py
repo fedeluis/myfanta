@@ -9,7 +9,9 @@ from PyQt6.QtWidgets import QApplication
 
 from myfanta.constants import CSV_COLUMNS, POSITION_SHEETS
 from myfanta.data.studio import (
+    credits_from_percent,
     create_studio_csvs,
+    percent_from_credits,
     read_studio_csv,
     sort_studio_frame,
 )
@@ -51,6 +53,7 @@ def make_studio_frame() -> pd.DataFrame:
                 [1, 1], categories=FASCIA_SCALE.values, ordered=True
             ),
             "Massimo": [1, 1],
+            "Massimo_crediti": [1, 1],
             "Appunti": pd.Series(["", ""], dtype="string"),
         }
     )
@@ -95,6 +98,16 @@ class StudioDataTests(unittest.TestCase):
                 self.assertEqual(int(frame.loc[0, "Fascia"]), 1)
                 self.assertEqual(frame.loc[0, "Appunti"], "")
                 self.assertEqual(frame.loc[0, "Massimo"], 1)
+                self.assertEqual(
+                    frame.loc[0, "Massimo_crediti"],
+                    credits_from_percent(1, read_league_budget()),
+                )
+
+    def test_limit_conversions_round_half_up(self) -> None:
+        self.assertEqual(credits_from_percent(2.5, 350), 9)
+        self.assertEqual(credits_from_percent(1, 250), 3)
+        self.assertEqual(credits_from_percent(100, 9.9), 9)
+        self.assertEqual(percent_from_credits(1, 350), 0.3)
 
     def test_table_model_edits_fascia_massimo_appunti(self) -> None:
         model = StudioTableModel(make_studio_frame(), FASCIA_SCALE)
@@ -112,7 +125,11 @@ class StudioDataTests(unittest.TestCase):
         self.assertTrue(model.setData(massimo_index, 1.5, Qt.ItemDataRole.EditRole))
         self.assertEqual(model.to_dataframe().loc[0, "Massimo"], 1.5)
         self.assertFalse(model.setData(massimo_index, 101, Qt.ItemDataRole.EditRole))
-        self.assertFalse(model.setData(massimo_index, 0, Qt.ItemDataRole.EditRole))
+        self.assertTrue(model.setData(massimo_index, 0, Qt.ItemDataRole.EditRole))
+        self.assertFalse(model.setData(massimo_index, -0.01, Qt.ItemDataRole.EditRole))
+        self.assertEqual(
+            model.headerData(5, Qt.Orientation.Horizontal), "Perc. massima"
+        )
 
         self.assertTrue(
             model.setData(appunti_index, "Da osservare", Qt.ItemDataRole.EditRole)
@@ -131,24 +148,51 @@ class StudioDataTests(unittest.TestCase):
         self.assertTrue(model.apply_value_to_rows([0, 1], "Massimo", 25))
         self.assertEqual(model.to_dataframe()["Massimo"].tolist(), [25, 25])
 
-        self.assertFalse(model.apply_value_to_rows([0], "Massimo", 0))
+        self.assertTrue(model.apply_value_to_rows([0, 1], "Massimo", 0.5))
+        self.assertEqual(model.to_dataframe()["Massimo"].tolist(), [0.5, 0.5])
+        self.assertFalse(model.apply_value_to_rows([0], "Massimo", -1))
         self.assertFalse(model.apply_value_to_rows([5], "Fascia", 7))
         self.assertFalse(model.apply_value_to_rows([0], "Nome", "X"))
         self.assertFalse(model.apply_value_to_rows([], "Fascia", 7))
 
-    def test_legacy_csv_gets_default_massimo(self) -> None:
-        legacy_columns = [column for column in CSV_COLUMNS if column != "Massimo"]
+    def test_limit_modes_and_save_use_selected_mode_and_budget(self) -> None:
+        model = StudioTableModel(make_studio_frame(), FASCIA_SCALE, budget=350)
+        index = model.index(0, 5)
+        self.assertTrue(model.setData(index, 2.5))
+        self.assertEqual(model.to_dataframe().loc[0, "Massimo_crediti"], 9)
+        self.assertFalse(model.setData(index, 2.55))
+        model.set_credit_mode(True)
+        self.assertEqual(model.headerData(5, Qt.Orientation.Horizontal), "Val. massimo")
+        self.assertTrue(model.setData(index, 1))
+        self.assertEqual(model.to_dataframe().loc[0, "Massimo"], 0.3)
+        self.assertFalse(model.setData(index, 1.5))
+        self.assertFalse(model.setData(index, 351))
+        self.assertEqual(model.dataframe_for_save(500).loc[0, "Massimo"], 0.2)
+        model.set_credit_mode(False)
+        self.assertEqual(model.dataframe_for_save(500).loc[0, "Massimo_crediti"], 2)
+
+    def test_csv_import_rejects_invalid_credits(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "studio.csv"
+            for value in (-1, 1.5, "abc"):
+                with self.subTest(value=value):
+                    frame = make_studio_frame()
+                    frame["Massimo_crediti"] = value
+                    frame.to_csv(path, index=False)
+                    with self.assertRaisesRegex(ValueError, "Massimo_crediti"):
+                        read_studio_csv(path, FASCIA_SCALE)
+
+    def test_legacy_csv_without_credits_is_rejected(self) -> None:
+        legacy_columns = [column for column in CSV_COLUMNS if column != "Massimo_crediti"]
         with tempfile.TemporaryDirectory() as temp_dir:
             csv_path = Path(temp_dir) / "MyFanta_Portieri_legacy.csv"
             pd.DataFrame(
-                [["Giocatore", "ABC", 7, 12.5, 1, ""]],
+                [["Giocatore", "ABC", 7, 12.5, 1, 1, ""]],
                 columns=legacy_columns,
             ).to_csv(csv_path, index=False)
 
-            frame = read_studio_csv(csv_path, FASCIA_SCALE)
-
-            self.assertEqual(frame.loc[0, "Massimo"], 1)
-            self.assertEqual(list(frame.columns), list(CSV_COLUMNS))
+            with self.assertRaisesRegex(ValueError, "Massimo_crediti"):
+                read_studio_csv(csv_path, FASCIA_SCALE)
 
     def test_csv_import_rejects_invalid_fascia(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -156,7 +200,7 @@ class StudioDataTests(unittest.TestCase):
             for invalid_value in (13, 0, 1.5, "non valida"):
                 with self.subTest(fascia=invalid_value):
                     pd.DataFrame(
-                        [["Giocatore", "ABC", 7, 12.5, invalid_value, 1, ""]],
+                        [["Giocatore", "ABC", 7, 12.5, invalid_value, 1, 1, ""]],
                         columns=CSV_COLUMNS,
                     ).to_csv(csv_path, index=False)
 
@@ -166,15 +210,28 @@ class StudioDataTests(unittest.TestCase):
     def test_csv_import_rejects_out_of_range_massimo(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             csv_path = Path(temp_dir) / "MyFanta_Portieri_test.csv"
-            for invalid_value in (0, 101):
+            for invalid_value in (-0.01, 101):
                 with self.subTest(massimo=invalid_value):
                     pd.DataFrame(
-                        [["Giocatore", "ABC", 7, 12.5, 1, invalid_value, ""]],
+                        [["Giocatore", "ABC", 7, 12.5, 1, invalid_value, 1, ""]],
                         columns=CSV_COLUMNS,
                     ).to_csv(csv_path, index=False)
 
                     with self.assertRaisesRegex(ValueError, "Massimo"):
                         read_studio_csv(csv_path, FASCIA_SCALE)
+
+    def test_csv_import_accepts_zero_and_fractional_massimo(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            csv_path = Path(temp_dir) / "studio.csv"
+            pd.DataFrame(
+                [
+                    ["Giocatore", "ABC", 7, 12, 1, 0, 0, ""],
+                    ["Altro", "DEF", 8, 10, 1, 0.5, 2, ""],
+                ],
+                columns=CSV_COLUMNS,
+            ).to_csv(csv_path, index=False)
+            frame = read_studio_csv(csv_path, FASCIA_SCALE)
+            self.assertEqual(frame["Massimo"].tolist(), [0, 0.5])
 
     def test_sort_studio_frame_orders_by_fascia_then_fvm(self) -> None:
         frame = make_studio_frame()
@@ -190,6 +247,7 @@ class StudioDataTests(unittest.TestCase):
                     [9, 1], categories=FASCIA_SCALE.values, ordered=True
                 ),
                 "Massimo": [1, 1],
+                "Massimo_crediti": [1, 1],
                 "Appunti": pd.Series(["", ""], dtype="string"),
             }
         )

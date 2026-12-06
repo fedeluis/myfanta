@@ -9,7 +9,6 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -28,13 +27,12 @@ from PyQt6.QtWidgets import (
 
 from ..constants import (
     CONFIG_DIR,
-    CSV_COLUMNS,
     DATA_DIR,
     MAX_MAXIMO_PERCENT,
-    MIN_MAXIMO_PERCENT,
     PLAYER_LIST_PATH,
     PURCHASED_ROW_BACKGROUND,
     PURCHASED_ROW_FOREGROUND,
+    STUDIO_COLUMNS,
 )
 from ..data.storage import read_player_list, write_dataframe_csv
 from ..data.studio import create_studio_csvs, read_studio_csv, sort_studio_frame
@@ -42,7 +40,7 @@ from ..formatting import format_credits
 from ..settings import read_fascia_scale, read_league_budget, read_team_composition
 from .auction import AuctionCsvDialog
 from .config_editor import ConfigFilesDialog
-from .delegates import FasciaDelegate, NumericDelegate
+from .delegates import FasciaDelegate, LimitValidator, NumericDelegate
 from .models import StudioTableModel
 
 
@@ -321,14 +319,17 @@ class MyFantaWindow(QMainWindow):
         bulk_edit_layout.addWidget(apply_fascia_button)
 
         bulk_edit_layout.addSpacing(16)
-        bulk_edit_layout.addWidget(QLabel("Massimo:"))
-        self.bulk_massimo_spinbox = QDoubleSpinBox()
-        self.bulk_massimo_spinbox.setRange(
-            MIN_MAXIMO_PERCENT, MAX_MAXIMO_PERCENT
+        self.limit_mode_combo = QComboBox()
+        self.limit_mode_combo.addItem("Perc. massima", False)
+        self.limit_mode_combo.addItem("Val. massimo", True)
+        self.limit_mode_combo.currentIndexChanged.connect(self.update_limit_mode)
+        bulk_edit_layout.addWidget(self.limit_mode_combo)
+        self.bulk_massimo_input = QLineEdit()
+        self.bulk_massimo_input.setPlaceholderText("Inserisci percentuale")
+        self.bulk_massimo_input.setValidator(
+            LimitValidator(False, MAX_MAXIMO_PERCENT, self.bulk_massimo_input)
         )
-        self.bulk_massimo_spinbox.setDecimals(2)
-        self.bulk_massimo_spinbox.setKeyboardTracking(False)
-        bulk_edit_layout.addWidget(self.bulk_massimo_spinbox)
+        bulk_edit_layout.addWidget(self.bulk_massimo_input)
         apply_massimo_button = QPushButton("Applica alle selezionate")
         apply_massimo_button.clicked.connect(self.apply_selected_massimo)
         bulk_edit_layout.addWidget(apply_massimo_button)
@@ -347,21 +348,39 @@ class MyFantaWindow(QMainWindow):
         self.save_button = QPushButton("Salva")
         self.save_button.setMinimumHeight(42)
         self.save_button.clicked.connect(self.save_or_close)
-        layout.addWidget(self.save_button, alignment=Qt.AlignmentFlag.AlignRight)
+        self.save_open_other_button = QPushButton("Salva e apri altro")
+        self.save_open_other_button.setMinimumHeight(42)
+        self.save_open_other_button.clicked.connect(self.save_and_open_other)
+        self.save_open_other_button.hide()
+        save_layout = QHBoxLayout()
+        save_layout.addStretch()
+        save_layout.addWidget(self.save_button)
+        save_layout.addWidget(self.save_open_other_button)
+        layout.addLayout(save_layout)
         return page
 
     def start_studio(self) -> None:
-        excel_name, _ = QFileDialog.getOpenFileName(
+        file_name, _ = QFileDialog.getOpenFileName(
             self,
-            "Seleziona il file Excel",
+            "Seleziona il file Excel o CSV",
             str(Path.home()),
-            "File Excel (*.xlsx *.xlsm)",
+            "File Excel e CSV (*.xlsx *.xlsm *.csv)",
         )
-        if not excel_name:
+        if not file_name:
+            return
+
+        path = Path(file_name)
+        if path.suffix.lower() == ".csv":
+            self.select_csv(path.parent, path)
+            return
+        if path.suffix.lower() not in {".xlsx", ".xlsm"}:
+            QMessageBox.critical(
+                self, "Errore", "Seleziona un file Excel o CSV valido."
+            )
             return
 
         try:
-            output_paths = create_studio_csvs(Path(excel_name), self.fascia_scale)
+            output_paths = create_studio_csvs(path, self.fascia_scale)
         except (
             OSError,
             ValueError,
@@ -376,21 +395,25 @@ class MyFantaWindow(QMainWindow):
 
         self.select_csv(output_paths[0].parent)
 
-    def select_csv(self, directory: Path) -> None:
+    def select_csv(self, directory: Path, initial_path: Path | None = None) -> None:
         while True:
-            csv_name, _ = QFileDialog.getOpenFileName(
-                self,
-                "Seleziona il file CSV da aprire",
-                str(directory),
-                "File MyFanta (MyFanta_*.csv)",
-            )
-            if not csv_name:
-                self.pages.setCurrentWidget(self.home_page)
-                return
-
-            csv_path = Path(csv_name)
+            if initial_path is None:
+                csv_name, _ = QFileDialog.getOpenFileName(
+                    self,
+                    "Seleziona il file CSV da aprire",
+                    str(directory),
+                    "File MyFanta (MyFanta_*.csv)",
+                )
+                if not csv_name:
+                    self.pages.setCurrentWidget(self.home_page)
+                    return
+                csv_path = Path(csv_name)
+            else:
+                csv_path = initial_path
+                initial_path = None
             try:
                 frame = read_studio_csv(csv_path, self.fascia_scale)
+                budget = read_league_budget()
             except (OSError, ValueError, pd.errors.ParserError) as error:
                 QMessageBox.critical(
                     self, "Errore", f"Impossibile aprire il file CSV:\n{error}"
@@ -398,34 +421,32 @@ class MyFantaWindow(QMainWindow):
                 directory = csv_path.parent
                 continue
 
-            self.show_studio_csv(csv_path, frame)
+            self.show_studio_csv(csv_path, frame, budget)
             return
 
-    def show_studio_csv(self, csv_path: Path, frame: pd.DataFrame) -> None:
+    def show_studio_csv(
+        self, csv_path: Path, frame: pd.DataFrame, budget: float | None = None
+    ) -> None:
         self.current_csv = csv_path
-        self.table_model = StudioTableModel(frame, self.fascia_scale, self.table)
-        self.table_model.dataChanged.connect(self.mark_unsaved)
+        self.table_model = StudioTableModel(frame, self.fascia_scale, self.table, budget)
+        self.table_model.edited.connect(self.mark_unsaved)
         self.table.setModel(self.table_model)
-        fascia_column = frame.columns.get_loc("Fascia")
+        fascia_column = STUDIO_COLUMNS.index("Fascia")
         self.table.setItemDelegateForColumn(
             fascia_column, FasciaDelegate(self.fascia_scale, self.table)
         )
-        self.table.setItemDelegateForColumn(
-            frame.columns.get_loc("Massimo"),
-            NumericDelegate(
-                MAX_MAXIMO_PERCENT, self.table, minimum=MIN_MAXIMO_PERCENT
-            ),
-        )
+        self.update_limit_mode()
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(
-            frame.columns.get_loc("Appunti"), QHeaderView.ResizeMode.Stretch
+            STUDIO_COLUMNS.index("Appunti"), QHeaderView.ResizeMode.Stretch
         )
         self.csv_title.setText(csv_path.name)
         self.studio_search_input.clear()
         self.filter_studio_rows(self.studio_search_input.text())
         self.save_close_ready = False
         self.save_button.setText("Salva")
+        self.save_open_other_button.hide()
         self.pages.setCurrentWidget(self.studio_page)
 
     def filter_studio_rows(self, text: str) -> None:
@@ -437,7 +458,7 @@ class MyFantaWindow(QMainWindow):
             selection_model.clearSelection()
 
         query = text.strip().casefold()
-        name_column = CSV_COLUMNS.index("Nome")
+        name_column = STUDIO_COLUMNS.index("Nome")
         for row in range(self.table_model.rowCount()):
             name_index = self.table_model.index(row, name_column)
             value = self.table_model.data(name_index, Qt.ItemDataRole.DisplayRole)
@@ -468,10 +489,11 @@ class MyFantaWindow(QMainWindow):
             return
 
         if not self.table_model.apply_value_to_rows(selected_rows, column, value):
+            label = self.limit_mode_combo.currentText() if column == "Massimo" else column
             QMessageBox.critical(
                 self,
                 "Errore",
-                f"Impossibile applicare {column} alle righe selezionate.",
+                f"Impossibile applicare {label} alle righe selezionate.",
             )
 
     def apply_selected_fascia(self) -> None:
@@ -480,33 +502,80 @@ class MyFantaWindow(QMainWindow):
             self._apply_studio_value_to_selected_rows("Fascia", value)
 
     def apply_selected_massimo(self) -> None:
-        self._apply_studio_value_to_selected_rows(
-            "Massimo", self.bulk_massimo_spinbox.value()
+        valid = self.bulk_massimo_input.hasAcceptableInput()
+        value = self.bulk_massimo_input.text().replace(",", ".")
+        self.bulk_massimo_input.clear()
+        if not valid:
+            QMessageBox.information(self, "Studio", "Inserisci un valore valido.")
+            return
+        self._apply_studio_value_to_selected_rows("Massimo", value)
+
+    def update_limit_mode(self, *_: object) -> None:
+        credits = bool(self.limit_mode_combo.currentData())
+        self.bulk_massimo_input.clear()
+        self.bulk_massimo_input.setPlaceholderText(
+            "Inserisci crediti" if credits else "Inserisci percentuale"
         )
+        budget = self.table_model.budget if self.table_model is not None else 0
+        maximum = budget if credits else MAX_MAXIMO_PERCENT
+        self.bulk_massimo_input.setValidator(
+            LimitValidator(credits, maximum, self.bulk_massimo_input)
+        )
+        if self.table_model is not None:
+            self.table_model.set_credit_mode(credits)
+            self.table.setItemDelegateForColumn(
+                STUDIO_COLUMNS.index("Massimo"),
+                NumericDelegate(credits, maximum, self.table),
+            )
 
     def mark_unsaved(self, *_: object) -> None:
         if self.save_close_ready:
             self.save_close_ready = False
             self.save_button.setText("Salva")
+            self.save_open_other_button.hide()
 
     def save_or_close(self) -> None:
-        if self.current_csv is None or self.table_model is None:
+        close = self.save_close_ready
+        if not self._save_studio():
             return
-
-        frame = sort_studio_frame(self.table_model.to_dataframe())
-        try:
-            write_dataframe_csv(frame, self.current_csv)
-        except (OSError, ValueError) as error:
-            QMessageBox.critical(self, "Errore", f"Impossibile salvare il file CSV:\n{error}")
-            return
-
-        self.table_model.replace_frame(frame)
-        self.filter_studio_rows(self.studio_search_input.text())
-        if self.save_close_ready:
-            directory = self.current_csv.parent
-            self.current_csv = None
-            self.select_csv(directory)
+        if close:
+            self._close_studio()
+            self.pages.setCurrentWidget(self.home_page)
             return
 
         self.save_close_ready = True
         self.save_button.setText("Salva e chiudi")
+        self.save_open_other_button.show()
+
+    def save_and_open_other(self) -> None:
+        if self.current_csv is None or not self._save_studio():
+            return
+        directory = self.current_csv.parent
+        self._close_studio()
+        self.select_csv(directory)
+
+    def _close_studio(self) -> None:
+        self.current_csv = None
+        self.table.setModel(None)
+        self.table_model = None
+        self.save_close_ready = False
+        self.save_button.setText("Salva")
+        self.save_open_other_button.hide()
+
+    def _save_studio(self) -> bool:
+        if self.current_csv is None or self.table_model is None:
+            return False
+
+        try:
+            budget = read_league_budget()
+            frame = sort_studio_frame(self.table_model.dataframe_for_save(budget))
+            write_dataframe_csv(frame, self.current_csv)
+        except (OSError, ValueError) as error:
+            QMessageBox.critical(self, "Errore", f"Impossibile salvare il file CSV:\n{error}")
+            return False
+
+        self.table_model.replace_frame(frame)
+        self.table_model.budget = budget
+        self.update_limit_mode()
+        self.filter_studio_rows(self.studio_search_input.text())
+        return True

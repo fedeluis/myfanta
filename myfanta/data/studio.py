@@ -2,6 +2,7 @@
 
 import math
 from datetime import datetime, timedelta
+from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +17,22 @@ from ..constants import (
     POSITION_SHEETS,
 )
 from ..settings import FasciaScale, read_fascia_scale, read_league_budget
+
+
+def credits_from_percent(percent: float, budget: float) -> int:
+    budget_value = Decimal(str(budget))
+    result = (Decimal(str(percent)) * budget_value / 100).quantize(
+        Decimal("1"), rounding=ROUND_HALF_UP
+    )
+    return int(min(result, budget_value.to_integral_value(rounding=ROUND_FLOOR)))
+
+
+def percent_from_credits(credits: int, budget: float) -> float:
+    return float(
+        (Decimal(credits) * 100 / Decimal(str(budget))).quantize(
+            Decimal("0.1"), rounding=ROUND_HALF_UP
+        )
+    )
 
 
 def _scale_fvm_for_budget(values: pd.Series, budget: float) -> pd.Series:
@@ -79,6 +96,7 @@ def create_studio_csvs(
             )
             frame["Appunti"] = pd.Series("", index=frame.index, dtype="string")
             frame["Massimo"] = 1
+            frame["Massimo_crediti"] = credits_from_percent(1, budget)
             frames[sheet] = frame.loc[:, CSV_COLUMNS]
 
     output_dir = Path(excel_path).resolve().parent
@@ -120,11 +138,7 @@ def read_studio_csv(
         fascia_scale = read_fascia_scale()
 
     frame = pd.read_csv(csv_path, keep_default_na=False)
-    missing_columns = [
-        column
-        for column in CSV_COLUMNS
-        if column != "Massimo" and column not in frame.columns
-    ]
+    missing_columns = [column for column in CSV_COLUMNS if column not in frame.columns]
     if missing_columns:
         raise ValueError(f"Nel file CSV mancano le colonne: {', '.join(missing_columns)}.")
 
@@ -147,23 +161,25 @@ def read_studio_csv(
     )
     frame["Appunti"] = frame["Appunti"].astype("string")
 
-    if "Massimo" not in frame.columns:
-        frame["Massimo"] = MIN_MAXIMO_PERCENT
-    else:
+    for column in ("Massimo", "Massimo_crediti"):
         try:
-            frame["Massimo"] = pd.to_numeric(frame["Massimo"], errors="raise")
+            frame[column] = pd.to_numeric(frame[column], errors="raise")
         except (TypeError, ValueError, OverflowError) as error:
-            raise ValueError("La colonna Massimo deve contenere numeri.") from error
-        if not all(math.isfinite(float(value)) for value in frame["Massimo"]):
-            raise ValueError("La colonna Massimo deve contenere numeri validi.")
+            raise ValueError(f"La colonna {column} deve contenere numeri.") from error
+        if not all(math.isfinite(float(value)) for value in frame[column]):
+            raise ValueError(f"La colonna {column} deve contenere numeri validi.")
 
     if not frame["Massimo"].between(
         MIN_MAXIMO_PERCENT, MAX_MAXIMO_PERCENT
     ).all():
         raise ValueError(
-            "La colonna Massimo deve contenere percentuali da 1 a 100."
+            "La colonna Massimo deve contenere percentuali da 0 a 100."
         )
 
+    credits = frame["Massimo_crediti"]
+    if not ((credits >= 0) & (credits % 1 == 0)).all():
+        raise ValueError("La colonna Massimo_crediti deve contenere interi non negativi.")
+    frame["Massimo_crediti"] = credits.astype("int64")
     frame = frame.loc[:, CSV_COLUMNS]
     return frame
 
