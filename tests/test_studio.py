@@ -2,6 +2,7 @@ import math
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 from PyQt6.QtCore import Qt
@@ -9,15 +10,15 @@ from PyQt6.QtWidgets import QApplication
 
 from myfanta.constants import CSV_COLUMNS, POSITION_SHEETS
 from myfanta.data.studio import (
-    credits_from_percent,
     create_studio_csvs,
+    credits_from_percent,
     percent_from_credits,
     read_studio_csv,
+    save_studio_csv,
     sort_studio_frame,
 )
 from myfanta.settings import FasciaScale, read_league_budget
 from myfanta.ui.models import StudioTableModel
-
 
 FASCIA_SCALE = FasciaScale(
     {
@@ -109,6 +110,51 @@ class StudioDataTests(unittest.TestCase):
         self.assertEqual(credits_from_percent(100, 9.9), 9)
         self.assertEqual(percent_from_credits(1, 350), 0.3)
 
+    def test_save_prepares_and_sorts_without_mutating_input(self) -> None:
+        frame = make_studio_frame()
+        frame.loc[1, "Fascia"] = 3
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "studio.csv"
+            saved = save_studio_csv(path, frame, 500, credit_mode=False)
+            self.assertEqual(saved["Nome"].tolist(), ["Altro", "Giocatore"])
+            self.assertEqual(saved["Massimo_crediti"].tolist(), [5, 5])
+            self.assertEqual(frame["Massimo_crediti"].tolist(), [1, 1])
+            self.assertEqual(
+                read_studio_csv(path, FASCIA_SCALE)["Nome"].tolist(),
+                ["Altro", "Giocatore"],
+            )
+
+    def test_import_reports_files_created_before_write_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            workbook_path = Path(temp_dir) / "quotazioni.xlsx"
+            with pd.ExcelWriter(workbook_path, engine="openpyxl") as writer:
+                for sheet in POSITION_SHEETS:
+                    pd.DataFrame([["ignorare"]]).to_excel(
+                        writer, sheet_name=sheet, header=False, index=False
+                    )
+                    pd.DataFrame(
+                        [{"Nome": "A", "Squadra": "B", "Qt.A": 1, "FVM": 2}]
+                    ).to_excel(writer, sheet_name=sheet, startrow=1, index=False)
+            from myfanta.data.storage import write_dataframe_csv
+
+            calls = 0
+
+            def fail_second(frame: pd.DataFrame, path: Path) -> None:
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise OSError("disco pieno")
+                write_dataframe_csv(frame, path)
+
+            with patch(
+                "myfanta.data.studio.write_dataframe_csv", side_effect=fail_second
+            ):
+                with self.assertRaisesRegex(OSError, "File già creati") as error:
+                    create_studio_csvs(workbook_path, FASCIA_SCALE)
+            created = list(Path(temp_dir).glob("MyFanta_*.csv"))
+            self.assertEqual(len(created), 1)
+            self.assertIn(str(created[0]), str(error.exception))
+
     def test_table_model_edits_fascia_massimo_appunti(self) -> None:
         model = StudioTableModel(make_studio_frame(), FASCIA_SCALE)
         fascia_index = model.index(0, 4)
@@ -136,7 +182,9 @@ class StudioDataTests(unittest.TestCase):
         )
         self.assertEqual(model.to_dataframe().loc[0, "Appunti"], "Da osservare")
 
-        self.assertFalse(model.setData(model.index(0, 0), "Altro", Qt.ItemDataRole.EditRole))
+        self.assertFalse(
+            model.setData(model.index(0, 0), "Altro", Qt.ItemDataRole.EditRole)
+        )
 
     def test_apply_value_to_rows(self) -> None:
         model = StudioTableModel(make_studio_frame(), FASCIA_SCALE)
@@ -183,7 +231,9 @@ class StudioDataTests(unittest.TestCase):
                         read_studio_csv(path, FASCIA_SCALE)
 
     def test_legacy_csv_without_credits_is_rejected(self) -> None:
-        legacy_columns = [column for column in CSV_COLUMNS if column != "Massimo_crediti"]
+        legacy_columns = [
+            column for column in CSV_COLUMNS if column != "Massimo_crediti"
+        ]
         with tempfile.TemporaryDirectory() as temp_dir:
             csv_path = Path(temp_dir) / "MyFanta_Portieri_legacy.csv"
             pd.DataFrame(

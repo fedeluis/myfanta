@@ -11,13 +11,18 @@ import pandas as pd
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
-    QApplication, QDialog, QLineEdit, QPushButton, QStyleOptionViewItem
+    QApplication,
+    QDialog,
+    QLineEdit,
+    QPushButton,
+    QStyleOptionViewItem,
 )
 
 from myfanta.constants import CSV_COLUMNS, STUDIO_COLUMNS
 from myfanta.data.studio import read_studio_csv
-from myfanta.ui.auction import AuctionCsvDialog
+from myfanta.paths import ApplicationPaths
 from myfanta.settings import read_config_object
+from myfanta.ui.auction import AuctionCsvDialog
 from myfanta.ui.config_editor import ConfigFileEditorDialog, ConfigFilesDialog
 from myfanta.ui.main_window import MyFantaWindow
 
@@ -28,6 +33,31 @@ def setUpModule() -> None:
 
 
 class MainWindowTests(unittest.TestCase):
+    def test_uses_injected_configuration_and_data_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config = root / "config"
+            config.mkdir()
+            (config / "composizione_squadra.json").write_text(
+                '{"Portieri": 1}', encoding="utf-8"
+            )
+            (config / "fasce.json").write_text('{"1": "uno"}', encoding="utf-8")
+            (config / "regole_lega.json").write_text('{"budget": 25}', encoding="utf-8")
+            paths = ApplicationPaths(config, root / "data")
+            window = MyFantaWindow(paths)
+            window.auction_button.click()
+            self.assertEqual(window.auction_page.composition, {"Portieri": 1})
+            self.assertEqual(window.pages.currentWidget(), window.auction_page)
+            self.assertTrue(paths.player_list.exists())
+            self.assertIn("25", window.auction_page.auction_total_spent_label.text())
+            home_button = next(
+                button
+                for button in window.auction_page.findChildren(QPushButton)
+                if button.text() == "Torna alla home"
+            )
+            home_button.click()
+            self.assertEqual(window.pages.currentWidget(), window.home_page)
+
     def test_home_page_offers_studio_auction_and_config(self) -> None:
         window = MyFantaWindow()
         self.assertEqual(window.studio_button.text(), "Studio")
@@ -37,11 +67,13 @@ class MainWindowTests(unittest.TestCase):
     def test_auction_page_has_a_column_per_role(self) -> None:
         window = MyFantaWindow()
         self.assertEqual(
-            set(window.auction_column_headers), set(window.composition)
+            set(window.auction_page.auction_column_headers),
+            set(window.auction_page.composition),
         )
-        for role, slots in window.composition.items():
+        for role, slots in window.auction_page.composition.items():
             self.assertEqual(
-                window.auction_column_headers[role].text(), f"{role} (0/{slots})"
+                window.auction_page.auction_column_headers[role].text(),
+                f"{role} (0/{slots})",
             )
 
     def test_studio_resumes_and_saves_existing_csv(self) -> None:
@@ -52,28 +84,41 @@ class MainWindowTests(unittest.TestCase):
                 columns=CSV_COLUMNS,
             ).to_csv(path, index=False)
             window = MyFantaWindow()
-            with patch(
-                "myfanta.ui.main_window.QFileDialog.getOpenFileName",
-                return_value=(str(path), ""),
-            ) as file_dialog, patch(
-                "myfanta.ui.main_window.create_studio_csvs"
-            ) as create_csvs:
-                window.start_studio()
+            with (
+                patch(
+                    "myfanta.ui.studio_page.QFileDialog.getOpenFileName",
+                    return_value=(str(path), ""),
+                ) as file_dialog,
+                patch("myfanta.ui.studio_page.create_studio_csvs") as create_csvs,
+            ):
+                window.studio_button.click()
 
             create_csvs.assert_not_called()
             file_dialog.assert_called_once()
             self.assertIn("*.csv", file_dialog.call_args.args[3])
             self.assertEqual(window.pages.currentWidget(), window.studio_page)
-            self.assertEqual(window.current_csv, path)
-            self.assertEqual(window.table_model.to_dataframe().loc[0, "Appunti"], "precedente")
-            index = window.table_model.index(0, STUDIO_COLUMNS.index("Appunti"))
-            self.assertTrue(window.table_model.setData(index, "aggiornato", Qt.ItemDataRole.EditRole))
-            window.save_or_close()
+            self.assertEqual(window.studio_page.current_csv, path)
+            self.assertEqual(
+                window.studio_page.table_model.to_dataframe().loc[0, "Appunti"],
+                "precedente",
+            )
+            index = window.studio_page.table_model.index(
+                0, STUDIO_COLUMNS.index("Appunti")
+            )
+            self.assertTrue(
+                window.studio_page.table_model.setData(
+                    index, "aggiornato", Qt.ItemDataRole.EditRole
+                )
+            )
+            window.studio_page.save_or_close()
             self.assertEqual(pd.read_csv(path).loc[0, "Appunti"], "aggiornato")
 
     def test_studio_excel_generates_then_selects_csv(self) -> None:
         for extension in (".xlsx", ".xlsm"):
-            with self.subTest(extension=extension), tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                self.subTest(extension=extension),
+                tempfile.TemporaryDirectory() as temp_dir,
+            ):
                 workbook = Path(temp_dir) / f"quotazioni{extension}"
                 csv_path = Path(temp_dir) / "MyFanta_Portieri_test.csv"
                 pd.DataFrame(
@@ -81,19 +126,24 @@ class MainWindowTests(unittest.TestCase):
                     columns=CSV_COLUMNS,
                 ).to_csv(csv_path, index=False)
                 window = MyFantaWindow()
-                with patch(
-                    "myfanta.ui.main_window.QFileDialog.getOpenFileName",
-                    side_effect=[(str(workbook), ""), (str(csv_path), "")],
-                ) as file_dialog, patch(
-                    "myfanta.ui.main_window.create_studio_csvs",
-                    return_value=[csv_path],
-                ) as create_csvs:
-                    window.start_studio()
+                with (
+                    patch(
+                        "myfanta.ui.studio_page.QFileDialog.getOpenFileName",
+                        side_effect=[(str(workbook), ""), (str(csv_path), "")],
+                    ) as file_dialog,
+                    patch(
+                        "myfanta.ui.studio_page.create_studio_csvs",
+                        return_value=[csv_path],
+                    ) as create_csvs,
+                ):
+                    window.studio_page.start_studio()
 
-                create_csvs.assert_called_once_with(workbook, window.fascia_scale)
+                create_csvs.assert_called_once_with(
+                    workbook, window.studio_page.fascia_scale, 500.0
+                )
                 self.assertEqual(file_dialog.call_count, 2)
                 self.assertEqual(file_dialog.call_args.args[2], temp_dir)
-                self.assertEqual(window.current_csv, csv_path)
+                self.assertEqual(window.studio_page.current_csv, csv_path)
                 self.assertEqual(window.pages.currentWidget(), window.studio_page)
 
     def test_studio_invalid_csv_can_be_reselected_or_cancelled(self) -> None:
@@ -101,15 +151,15 @@ class MainWindowTests(unittest.TestCase):
             invalid_path = Path(temp_dir) / "invalid.csv"
             invalid_path.write_text("invalid\n1\n", encoding="utf-8")
             window = MyFantaWindow()
-            with patch(
-                "myfanta.ui.main_window.QFileDialog.getOpenFileName",
-                side_effect=[(str(invalid_path), ""), ("", "")],
-            ) as file_dialog, patch(
-                "myfanta.ui.main_window.QMessageBox.critical"
-            ) as critical, patch(
-                "myfanta.ui.main_window.create_studio_csvs"
-            ) as create_csvs:
-                window.start_studio()
+            with (
+                patch(
+                    "myfanta.ui.studio_page.QFileDialog.getOpenFileName",
+                    side_effect=[(str(invalid_path), ""), ("", "")],
+                ) as file_dialog,
+                patch("myfanta.ui.studio_page.QMessageBox.critical") as critical,
+                patch("myfanta.ui.studio_page.create_studio_csvs") as create_csvs,
+            ):
+                window.studio_page.start_studio()
 
             critical.assert_called_once()
             create_csvs.assert_not_called()
@@ -119,11 +169,14 @@ class MainWindowTests(unittest.TestCase):
 
     def test_studio_cancel_does_nothing(self) -> None:
         window = MyFantaWindow()
-        with patch(
-            "myfanta.ui.main_window.QFileDialog.getOpenFileName",
-            return_value=("", ""),
-        ), patch("myfanta.ui.main_window.create_studio_csvs") as create_csvs:
-            window.start_studio()
+        with (
+            patch(
+                "myfanta.ui.studio_page.QFileDialog.getOpenFileName",
+                return_value=("", ""),
+            ),
+            patch("myfanta.ui.studio_page.create_studio_csvs") as create_csvs,
+        ):
+            window.studio_page.start_studio()
         create_csvs.assert_not_called()
         self.assertEqual(window.pages.currentWidget(), window.home_page)
 
@@ -132,47 +185,64 @@ class MainWindowTests(unittest.TestCase):
         frame = pd.DataFrame(
             [["Giocatore", "ABC", 7, 12, 1, 1, 4, ""]], columns=CSV_COLUMNS
         )
-        window.show_studio_csv(Path("studio.csv"), frame, budget=350)
-        window.table.selectRow(0)
-        field = window.bulk_massimo_input
+        window.studio_page.show_studio_csv(Path("studio.csv"), frame, budget=350)
+        window.studio_page.table.selectRow(0)
+        field = window.studio_page.bulk_massimo_input
         self.assertEqual(field.placeholderText(), "Inserisci percentuale")
         QTest.keyClicks(field, "0,57")
         self.assertEqual(field.text(), "0,5")
-        window.apply_selected_massimo()
+        window.studio_page.apply_selected_massimo()
         self.assertEqual(field.text(), "")
-        self.assertEqual(window.table_model.to_dataframe().loc[0, "Massimo"], 0.5)
-        self.assertEqual(window.table_model.to_dataframe().loc[0, "Massimo_crediti"], 2)
-        window.limit_mode_combo.setCurrentIndex(1)
+        self.assertEqual(
+            window.studio_page.table_model.to_dataframe().loc[0, "Massimo"], 0.5
+        )
+        self.assertEqual(
+            window.studio_page.table_model.to_dataframe().loc[0, "Massimo_crediti"], 2
+        )
+        window.studio_page.limit_mode_combo.setCurrentIndex(1)
         self.assertEqual(field.placeholderText(), "Inserisci crediti")
-        self.assertEqual(window.table_model.headerData(5, Qt.Orientation.Horizontal), "Val. massimo")
+        self.assertEqual(
+            window.studio_page.table_model.headerData(5, Qt.Orientation.Horizontal),
+            "Val. massimo",
+        )
         QTest.keyClicks(field, "31.5")
         self.assertEqual(field.text(), "315")
         field.clear()
         QTest.keyClicks(field, "12")
-        window.apply_selected_massimo()
+        window.studio_page.apply_selected_massimo()
         self.assertEqual(field.text(), "")
-        self.assertEqual(window.table_model.to_dataframe().loc[0, "Massimo_crediti"], 12)
+        self.assertEqual(
+            window.studio_page.table_model.to_dataframe().loc[0, "Massimo_crediti"], 12
+        )
 
     def test_cell_editors_validate_both_modes(self) -> None:
         window = MyFantaWindow()
         frame = pd.DataFrame(
             [["Giocatore", "ABC", 7, 12, 1, 1, 4, ""]], columns=CSV_COLUMNS
         )
-        window.show_studio_csv(Path("studio.csv"), frame, budget=350)
-        index = window.table_model.index(0, STUDIO_COLUMNS.index("Massimo"))
-        delegate = window.table.itemDelegateForColumn(index.column())
-        editor = delegate.createEditor(window.table, QStyleOptionViewItem(), index)
+        window.studio_page.show_studio_csv(Path("studio.csv"), frame, budget=350)
+        index = window.studio_page.table_model.index(0, STUDIO_COLUMNS.index("Massimo"))
+        delegate = window.studio_page.table.itemDelegateForColumn(index.column())
+        editor = delegate.createEditor(
+            window.studio_page.table, QStyleOptionViewItem(), index
+        )
         self.assertIsInstance(editor, QLineEdit)
         QTest.keyClicks(editor, "12.57")
         self.assertEqual(editor.text(), "12.5")
-        delegate.setModelData(editor, window.table_model, index)
-        self.assertEqual(window.table_model.to_dataframe().loc[0, "Massimo"], 12.5)
-        window.limit_mode_combo.setCurrentIndex(1)
-        delegate = window.table.itemDelegateForColumn(index.column())
-        editor = delegate.createEditor(window.table, QStyleOptionViewItem(), index)
+        delegate.setModelData(editor, window.studio_page.table_model, index)
+        self.assertEqual(
+            window.studio_page.table_model.to_dataframe().loc[0, "Massimo"], 12.5
+        )
+        window.studio_page.limit_mode_combo.setCurrentIndex(1)
+        delegate = window.studio_page.table.itemDelegateForColumn(index.column())
+        editor = delegate.createEditor(
+            window.studio_page.table, QStyleOptionViewItem(), index
+        )
         QTest.keyClicks(editor, "350")
-        delegate.setModelData(editor, window.table_model, index)
-        self.assertEqual(window.table_model.to_dataframe().loc[0, "Massimo"], 100)
+        delegate.setModelData(editor, window.studio_page.table_model, index)
+        self.assertEqual(
+            window.studio_page.table_model.to_dataframe().loc[0, "Massimo"], 100
+        )
 
     def test_auction_displays_saved_credits_not_recomputed(self) -> None:
         frame = pd.DataFrame(
@@ -180,13 +250,87 @@ class MainWindowTests(unittest.TestCase):
         )
         roster = pd.DataFrame(columns=["Ruolo", "Nome", "Spesa"])
         dialog = AuctionCsvDialog(
-            "Portieri", 3, Path("studio.csv"), frame, roster, Path("roster.csv"),
-            1000, lambda _: None,
+            "Portieri",
+            3,
+            Path("studio.csv"),
+            frame,
+            roster,
+            Path("roster.csv"),
+            1000,
+            lambda _: None,
         )
         credit_column = 2 + CSV_COLUMNS.index("Massimo_crediti")
         self.assertEqual(dialog.table.item(0, credit_column).text(), "9")
         self.assertTrue(dialog.table.isColumnHidden(2 + CSV_COLUMNS.index("Massimo")))
-        self.assertEqual(dialog.table.horizontalHeaderItem(credit_column).text(), "Val. massimo")
+        self.assertEqual(
+            dialog.table.horizontalHeaderItem(credit_column).text(), "Val. massimo"
+        )
+
+    def test_auction_purchase_save_and_close(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            roster_path = directory / "roster.csv"
+            studio_path = directory / "studio.csv"
+            frame = pd.DataFrame(
+                [["Giocatore", "ABC", 7, 12, 1, 2.5, 9, ""]],
+                columns=CSV_COLUMNS,
+            )
+            roster = pd.DataFrame(columns=["Ruolo", "Nome", "Spesa"])
+            on_saved = unittest.mock.Mock()
+            dialog = AuctionCsvDialog(
+                "Portieri",
+                1,
+                studio_path,
+                frame,
+                roster,
+                roster_path,
+                100,
+                on_saved,
+            )
+            with patch(
+                "myfanta.ui.auction.QInputDialog.getInt", return_value=(12, True)
+            ):
+                dialog.confirm_purchase(0)
+            self.assertFalse(dialog.table.cellWidget(0, 0).isEnabled())
+            dialog.save_or_close()
+            self.assertEqual(pd.read_csv(roster_path).loc[0, "Spesa"], 12)
+            self.assertTrue(studio_path.exists())
+            on_saved.assert_called_once()
+            self.assertEqual(dialog.save_button.text(), "Salva e chiudi")
+            dialog.save_or_close()
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+
+    def test_auction_close_confirms_unsaved_purchase(self) -> None:
+        frame = pd.DataFrame(
+            [["Giocatore", "ABC", 7, 12, 1, 2.5, 9, ""]],
+            columns=CSV_COLUMNS,
+        )
+        roster = pd.DataFrame(columns=["Ruolo", "Nome", "Spesa"])
+        dialog = AuctionCsvDialog(
+            "Portieri",
+            1,
+            Path("studio.csv"),
+            frame,
+            roster,
+            Path("roster.csv"),
+            100,
+            lambda _: None,
+        )
+        with patch("myfanta.ui.auction.QInputDialog.getInt", return_value=(12, True)):
+            dialog.confirm_purchase(0)
+        dialog.show()
+        from PyQt6.QtWidgets import QMessageBox
+
+        with patch(
+            "myfanta.ui.auction.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.No,
+        ):
+            self.assertFalse(dialog.close())
+        with patch(
+            "myfanta.ui.auction.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ):
+            self.assertTrue(dialog.close())
 
     def test_saving_in_selected_mode_uses_current_budget(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -195,17 +339,23 @@ class MainWindowTests(unittest.TestCase):
                 [["Giocatore", "ABC", 7, 12, 1, 2.5, 9, ""]], columns=CSV_COLUMNS
             )
             window = MyFantaWindow()
-            window.show_studio_csv(path, frame, budget=350)
-            window.limit_mode_combo.setCurrentIndex(1)
-            with patch("myfanta.ui.main_window.read_league_budget", return_value=500):
-                window.save_or_close()
+            window.studio_page.show_studio_csv(path, frame, budget=350)
+            window.studio_page.limit_mode_combo.setCurrentIndex(1)
+            with patch("myfanta.ui.studio_page.read_league_budget", return_value=500):
+                window.studio_page.save_or_close()
             saved = read_studio_csv(path)
             self.assertEqual(saved.loc[0, "Massimo_crediti"], 9)
             self.assertEqual(saved.loc[0, "Massimo"], 1.8)
             roster = pd.DataFrame(columns=["Ruolo", "Nome", "Spesa"])
             dialog = AuctionCsvDialog(
-                "Portieri", 3, path, saved, roster, Path(temp_dir) / "roster.csv",
-                1000, lambda _: None,
+                "Portieri",
+                3,
+                path,
+                saved,
+                roster,
+                Path(temp_dir) / "roster.csv",
+                1000,
+                lambda _: None,
             )
             self.assertEqual(
                 dialog.table.item(0, 2 + CSV_COLUMNS.index("Massimo_crediti")).text(),
@@ -219,17 +369,17 @@ class MainWindowTests(unittest.TestCase):
                 [["Giocatore", "ABC", 7, 12, 1, 1, 4, ""]], columns=CSV_COLUMNS
             )
             window = MyFantaWindow()
-            window.show_studio_csv(path, frame, budget=350)
-            self.assertTrue(window.save_open_other_button.isHidden())
-            window.save_button.click()
-            self.assertEqual(window.save_button.text(), "Salva e chiudi")
-            self.assertFalse(window.save_open_other_button.isHidden())
-            with patch("myfanta.ui.main_window.QFileDialog.getOpenFileName") as dialog:
-                window.save_button.click()
+            window.studio_page.show_studio_csv(path, frame, budget=350)
+            self.assertTrue(window.studio_page.save_open_other_button.isHidden())
+            window.studio_page.save_button.click()
+            self.assertEqual(window.studio_page.save_button.text(), "Salva e chiudi")
+            self.assertFalse(window.studio_page.save_open_other_button.isHidden())
+            with patch("myfanta.ui.studio_page.QFileDialog.getOpenFileName") as dialog:
+                window.studio_page.save_button.click()
             dialog.assert_not_called()
             self.assertEqual(window.pages.currentWidget(), window.home_page)
-            self.assertIsNone(window.current_csv)
-            self.assertIsNone(window.table_model)
+            self.assertIsNone(window.studio_page.current_csv)
+            self.assertIsNone(window.studio_page.table_model)
             self.assertTrue(path.exists())
 
     def test_studio_save_and_open_other_or_cancel(self) -> None:
@@ -242,27 +392,27 @@ class MainWindowTests(unittest.TestCase):
             )
             frame.to_csv(second, index=False)
             window = MyFantaWindow()
-            window.show_studio_csv(first, frame, budget=350)
-            window.save_button.click()
+            window.studio_page.show_studio_csv(first, frame, budget=350)
+            window.studio_page.save_button.click()
             with patch(
-                "myfanta.ui.main_window.QFileDialog.getOpenFileName",
+                "myfanta.ui.studio_page.QFileDialog.getOpenFileName",
                 return_value=(str(second), ""),
             ) as dialog:
-                window.save_open_other_button.click()
+                window.studio_page.save_open_other_button.click()
             self.assertEqual(dialog.call_args.args[2], temp_dir)
-            self.assertEqual(window.current_csv, second)
+            self.assertEqual(window.studio_page.current_csv, second)
             self.assertEqual(window.pages.currentWidget(), window.studio_page)
-            self.assertEqual(window.save_button.text(), "Salva")
-            self.assertTrue(window.save_open_other_button.isHidden())
-            window.save_button.click()
+            self.assertEqual(window.studio_page.save_button.text(), "Salva")
+            self.assertTrue(window.studio_page.save_open_other_button.isHidden())
+            window.studio_page.save_button.click()
             with patch(
-                "myfanta.ui.main_window.QFileDialog.getOpenFileName",
+                "myfanta.ui.studio_page.QFileDialog.getOpenFileName",
                 return_value=("", ""),
             ):
-                window.save_open_other_button.click()
+                window.studio_page.save_open_other_button.click()
             self.assertEqual(window.pages.currentWidget(), window.home_page)
-            self.assertIsNone(window.current_csv)
-            self.assertIsNone(window.table_model)
+            self.assertIsNone(window.studio_page.current_csv)
+            self.assertIsNone(window.studio_page.table_model)
 
     def test_studio_save_controls_handle_edits_and_save_errors(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -271,38 +421,46 @@ class MainWindowTests(unittest.TestCase):
                 [["Giocatore", "ABC", 7, 12, 1, 1, 4, ""]], columns=CSV_COLUMNS
             )
             window = MyFantaWindow()
-            window.show_studio_csv(path, frame, budget=350)
-            window.save_button.click()
-            index = window.table_model.index(0, STUDIO_COLUMNS.index("Appunti"))
-            window.table_model.setData(index, "nota", Qt.ItemDataRole.EditRole)
-            self.assertEqual(window.save_button.text(), "Salva")
-            self.assertTrue(window.save_open_other_button.isHidden())
-            window.save_button.click()
+            window.studio_page.show_studio_csv(path, frame, budget=350)
+            window.studio_page.save_button.click()
+            index = window.studio_page.table_model.index(
+                0, STUDIO_COLUMNS.index("Appunti")
+            )
+            window.studio_page.table_model.setData(
+                index, "nota", Qt.ItemDataRole.EditRole
+            )
+            self.assertEqual(window.studio_page.save_button.text(), "Salva")
+            self.assertTrue(window.studio_page.save_open_other_button.isHidden())
+            window.studio_page.save_button.click()
             self.assertEqual(pd.read_csv(path).loc[0, "Appunti"], "nota")
-            with patch(
-                "myfanta.ui.main_window.write_dataframe_csv",
-                side_effect=OSError("errore"),
-            ), patch("myfanta.ui.main_window.QMessageBox.critical") as error, patch(
-                "myfanta.ui.main_window.QFileDialog.getOpenFileName"
-            ) as dialog:
-                window.save_open_other_button.click()
+            with (
+                patch(
+                    "myfanta.data.studio.write_dataframe_csv",
+                    side_effect=OSError("errore"),
+                ),
+                patch("myfanta.ui.studio_page.QMessageBox.critical") as error,
+                patch("myfanta.ui.studio_page.QFileDialog.getOpenFileName") as dialog,
+            ):
+                window.studio_page.save_open_other_button.click()
             error.assert_called_once()
             dialog.assert_not_called()
             self.assertEqual(window.pages.currentWidget(), window.studio_page)
-            self.assertEqual(window.current_csv, path)
+            self.assertEqual(window.studio_page.current_csv, path)
 
     def test_bulk_input_clears_after_unsuccessful_apply(self) -> None:
         window = MyFantaWindow()
         frame = pd.DataFrame(
             [["Giocatore", "ABC", 7, 12, 1, 1, 4, ""]], columns=CSV_COLUMNS
         )
-        window.show_studio_csv(Path("studio.csv"), frame, budget=350)
-        QTest.keyClicks(window.bulk_massimo_input, "2,5")
-        with patch("myfanta.ui.main_window.QMessageBox.information") as message:
-            window.apply_selected_massimo()
+        window.studio_page.show_studio_csv(Path("studio.csv"), frame, budget=350)
+        QTest.keyClicks(window.studio_page.bulk_massimo_input, "2,5")
+        with patch("myfanta.ui.studio_page.QMessageBox.information") as message:
+            window.studio_page.apply_selected_massimo()
         message.assert_called_once()
-        self.assertEqual(window.bulk_massimo_input.text(), "")
-        self.assertEqual(window.table_model.to_dataframe().loc[0, "Massimo"], 1)
+        self.assertEqual(window.studio_page.bulk_massimo_input.text(), "")
+        self.assertEqual(
+            window.studio_page.table_model.to_dataframe().loc[0, "Massimo"], 1
+        )
 
 
 class ConfigFilesDialogTests(unittest.TestCase):
@@ -314,13 +472,13 @@ class ConfigFilesDialogTests(unittest.TestCase):
 
             dialog = ConfigFilesDialog(config_dir)
             labels = sorted(
-                button.text()
-                for button in dialog.findChildren(QPushButton)
+                button.text() for button in dialog.findChildren(QPushButton)
             )
             self.assertEqual(labels, ["Fasce", "Uno due.test"])
             with patch.object(dialog, "open_editor") as open_editor:
                 next(
-                    button for button in dialog.findChildren(QPushButton)
+                    button
+                    for button in dialog.findChildren(QPushButton)
                     if button.text() == "Uno due.test"
                 ).click()
             open_editor.assert_called_once_with(config_dir / "uno_due.test.json")

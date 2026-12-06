@@ -13,14 +13,16 @@ Il codice è organizzato nel pacchetto `myfanta`:
 - `myfanta/constants.py` — colonne, percorsi e valori costanti condivisi.
 - `myfanta/settings.py` — lettura, validazione e scrittura dei file JSON di
   configurazione.
+- `myfanta/paths.py` — percorsi di configurazione e dati, sostituibili nei test.
 - `myfanta/fileio.py` — scrittura atomica dei file (nessun file corrotto in caso
   di errore a metà scrittura).
 - `myfanta/formatting.py` — formattazione dei crediti.
 - `myfanta/data/` — accesso ai dati: `storage.py` (CSV e lista giocatori),
-  `studio.py` (importazione Excel, lettura e ordinamento dei CSV di studio).
-- `myfanta/ui/` — interfaccia Qt: `main_window.py` (finestra principale),
-  `auction.py` (finestra d'asta), `models.py` e `delegates.py` (tabella Studio),
-  `config_editor.py` (editor della configurazione).
+  `studio.py` (importazione Excel e regole Studio), `auction.py` (stato e
+  salvataggio dell'asta, indipendenti da Qt).
+- `myfanta/ui/` — interfaccia Qt: `main_window.py` (navigazione), `studio_page.py`
+  e `auction_page.py` (pagine), `auction.py` (finestra d'asta), `models.py` e
+  `delegates.py` (tabella Studio), `config_editor.py` (editor della configurazione).
 - `main.py` — punto di ingresso.
 
 ## Configurazione
@@ -77,6 +79,26 @@ in verde oliva. Nella finestra principale sono visibili i crediti spesi totali e
 per ciascun ruolo, la spesa e la percentuale del budget utilizzato. **Salva e chiudi**
 torna alla finestra principale.
 
-## Test
+Le scritture dei singoli file sono atomiche. Il salvataggio dell'asta aggiorna
+però due file distinti: se il secondo salvataggio fallisce, l'app tenta di
+ripristinare la lista giocatori e segnala eventuali errori di ripristino. Una
+chiusura improvvisa tra le due scritture non è una transazione atomica: in quel
+caso controlla entrambi i file prima di proseguire. Anche l'importazione Excel
+può creare solo una parte dei CSV se si verifica un errore; i file già creati
+vengono indicati nel messaggio.
 
-I test si eseguono con `python -m unittest discover -s tests`.
+## Sviluppo e test
+
+Installa gli strumenti con `python -m pip install -r requirements-dev.txt`.
+I controlli eseguiti anche in CI sono:
+
+```sh
+python -m ruff check .
+python -m ruff format --check .
+python -m mypy
+QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests
+```
+
+Il controllo dei tipi è introdotto gradualmente e per ora copre soltanto
+`fileio.py`, `formatting.py` e `paths.py`. Per formattare il codice usa
+`python -m ruff format .`.

@@ -29,7 +29,9 @@ def read_player_list(path: Path, valid_roles: set[str]) -> pd.DataFrame:
             f"{', '.join(ROSTER_COLUMNS)}."
         ) from error
 
-    missing_columns = [column for column in ROSTER_COLUMNS if column not in frame.columns]
+    missing_columns = [
+        column for column in ROSTER_COLUMNS if column not in frame.columns
+    ]
     extra_columns = [column for column in frame.columns if column not in ROSTER_COLUMNS]
     if missing_columns or extra_columns:
         details = []
@@ -62,11 +64,15 @@ def read_player_list(path: Path, valid_roles: set[str]) -> pd.DataFrame:
     try:
         expenses = pd.to_numeric(frame["Spesa"], errors="raise").astype("float64")
     except (TypeError, ValueError, OverflowError) as error:
-        raise ValueError(f"La colonna Spesa in {path} deve contenere numeri.") from error
+        raise ValueError(
+            f"La colonna Spesa in {path} deve contenere numeri."
+        ) from error
     if not bool(np.isfinite(expenses.to_numpy()).all()):
         raise ValueError(f"La colonna Spesa in {path} contiene valori non validi.")
     if expenses.lt(0).any():
-        raise ValueError(f"La colonna Spesa in {path} non può contenere valori negativi.")
+        raise ValueError(
+            f"La colonna Spesa in {path} non può contenere valori negativi."
+        )
 
     if expenses.mod(1).eq(0).all():
         frame["Spesa"] = expenses.astype("int64")

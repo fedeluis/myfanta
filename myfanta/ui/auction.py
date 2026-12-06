@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QCloseEvent
+from PyQt6.QtGui import QCloseEvent, QColor
 from PyQt6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -25,9 +25,8 @@ from ..constants import (
     CSV_COLUMNS,
     PURCHASED_ROW_BACKGROUND,
     PURCHASED_ROW_FOREGROUND,
-    ROSTER_COLUMNS,
 )
-from ..data.storage import write_dataframe_csv
+from ..data.auction import AuctionSaveError, AuctionSession
 from ..formatting import format_credits
 from ..settings import FasciaScale, read_fascia_scale
 
@@ -53,17 +52,10 @@ class AuctionCsvDialog(QDialog):
         self._roster_path = roster_path
         self._budget = budget
         self._on_saved = on_saved
-        self._fascia_scale = fascia_scale if fascia_scale is not None else read_fascia_scale()
-        self._frame = frame.loc[:, CSV_COLUMNS].reset_index(drop=True)
-        self._row_ids = list(range(len(self._frame)))
-        self._row_positions = {
-            row_id: position for position, row_id in enumerate(self._row_ids)
-        }
-        self._pending_purchases: dict[int, int] = {}
-        self._roster = roster.copy()
-        self._existing_player_keys = self._get_player_keys(self._roster)
-        self._has_unsaved_changes = False
-        self._saved_once = False
+        self._fascia_scale = (
+            fascia_scale if fascia_scale is not None else read_fascia_scale()
+        )
+        self._session = AuctionSession(role, max_slots, frame, roster)
 
         self.setWindowTitle(f"Asta {role} - {csv_path.name}")
         self.resize(1250, 760)
@@ -94,9 +86,7 @@ class AuctionCsvDialog(QDialog):
 
         self.table = QTableWidget()
         self.table.setColumnCount(2 + len(CSV_COLUMNS))
-        self.table.setHorizontalHeaderLabels(
-            ["Acquisto", "Elimina", *CSV_COLUMNS]
-        )
+        self.table.setHorizontalHeaderLabels(["Acquisto", "Elimina", *CSV_COLUMNS])
         self.table.setColumnHidden(2 + CSV_COLUMNS.index("Massimo"), True)
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(False)
@@ -122,32 +112,10 @@ class AuctionCsvDialog(QDialog):
         layout.addWidget(self.save_button, alignment=Qt.AlignmentFlag.AlignRight)
         self._render_table()
 
-    @staticmethod
-    def _get_player_keys(roster: pd.DataFrame) -> set[tuple[str, str]]:
-        roles = roster["Ruolo"].astype(str).str.strip().str.casefold()
-        names = roster["Nome"].astype(str).str.strip().str.casefold()
-        return set(zip(roles, names))
-
-    @staticmethod
-    def _player_key(role: str, name: str) -> tuple[str, str]:
-        return role.strip().casefold(), name.strip().casefold()
-
-    def _row_position(self, row_id: int) -> int:
-        return self._row_positions[row_id]
-
-    def _row_name(self, row_id: int) -> str:
-        position = self._row_position(row_id)
-        return str(self._frame.iloc[position]["Nome"]).strip()
-
-    def _acquired_count(self) -> int:
-        existing = int(self._roster["Ruolo"].eq(self._role).sum())
-        return existing + len(self._pending_purchases)
-
     def _update_summary(self, acquired_count: int) -> None:
-        role_spent = self._roster.loc[
-            self._roster["Ruolo"].eq(self._role), "Spesa"
-        ].sum()
-        total_spent = self._roster["Spesa"].sum()
+        roster = self._session.roster
+        role_spent = roster.loc[roster["Ruolo"].eq(self._role), "Spesa"].sum()
+        total_spent = roster["Spesa"].sum()
         remaining_budget = self._budget - float(total_spent)
 
         self.capacity_label.setText(
@@ -159,22 +127,6 @@ class AuctionCsvDialog(QDialog):
         self.budget_remaining_label.setText(
             f"Budget residuo: {format_credits(remaining_budget)} crediti"
         )
-
-    def _pending_player_keys(self) -> set[tuple[str, str]]:
-        return {
-            self._player_key(self._role, self._row_name(row_id))
-            for row_id in self._pending_purchases
-        }
-
-    def _is_acquired(
-        self, name: str, pending_keys: set[tuple[str, str]] | None = None
-    ) -> bool:
-        player_key = self._player_key(self._role, name)
-        if player_key in self._existing_player_keys:
-            return True
-        if pending_keys is None:
-            pending_keys = self._pending_player_keys()
-        return player_key in pending_keys
 
     @staticmethod
     def _connect_row_action(
@@ -196,15 +148,15 @@ class AuctionCsvDialog(QDialog):
 
     def _render_table(self) -> None:
         self.table.setRowCount(0)
-        acquired_count = self._acquired_count()
+        acquired_count = self._session.acquired_count
         has_capacity = acquired_count < self._max_slots
         self._update_summary(acquired_count)
-        pending_keys = self._pending_player_keys()
+        acquired_keys = self._session.acquired_keys()
 
-        for position, row_id in enumerate(self._row_ids):
-            row = self._frame.iloc[position]
+        for position, row_id in enumerate(self._session.row_ids):
+            row = self._session.frame.iloc[position]
             name = str(row["Nome"]).strip()
-            acquired = bool(name) and self._is_acquired(name, pending_keys)
+            acquired = bool(name) and self._session.is_acquired(name, acquired_keys)
             table_row = self.table.rowCount()
             self.table.insertRow(table_row)
 
@@ -257,10 +209,10 @@ class AuctionCsvDialog(QDialog):
             self.table.setRowHidden(row, query not in name)
 
     def confirm_purchase(self, row_id: int) -> None:
-        name = self._row_name(row_id)
-        if not name or self._is_acquired(name):
+        name = self._session.row_name(row_id)
+        if not name or self._session.is_acquired(name):
             return
-        if self._acquired_count() >= self._max_slots:
+        if self._session.acquired_count >= self._max_slots:
             QMessageBox.information(
                 self,
                 "Rosa completa",
@@ -281,87 +233,31 @@ class AuctionCsvDialog(QDialog):
         if not accepted:
             return
 
-        self._pending_purchases[row_id] = price
-        self._mark_unsaved()
-        self._render_table()
+        if self._session.purchase(row_id, price):
+            self.save_button.setText("Salva")
+            self._render_table()
 
     def delete_row(self, row_id: int) -> None:
-        position = self._row_position(row_id)
-        self._frame = self._frame.drop(self._frame.index[position]).reset_index(
-            drop=True
-        )
-        self._row_ids.pop(position)
-        self._row_positions = {
-            rid: pos for pos, rid in enumerate(self._row_ids)
-        }
-        self._pending_purchases.pop(row_id, None)
-        self._mark_unsaved()
-        self._render_table()
-
-    def _mark_unsaved(self) -> None:
-        self._has_unsaved_changes = True
+        self._session.delete(row_id)
         self.save_button.setText("Salva")
+        self._render_table()
 
     def save_or_close(self) -> None:
-        if self._saved_once and not self._has_unsaved_changes:
+        if self._session.saved_once and not self._session.has_unsaved_changes:
             self.accept()
             return
-
-        purchases = []
-        for position, row_id in enumerate(self._row_ids):
-            price = self._pending_purchases.get(row_id)
-            if price is not None:
-                purchases.append(
-                    {
-                        "Ruolo": self._role,
-                        "Nome": str(self._frame.iloc[position]["Nome"]).strip(),
-                        "Spesa": price,
-                    }
-                )
-
-        updated_roster = self._roster.copy()
-        if purchases:
-            updated_roster = pd.concat(
-                [updated_roster, pd.DataFrame(purchases, columns=ROSTER_COLUMNS)],
-                ignore_index=True,
-            )
-
         try:
-            write_dataframe_csv(updated_roster, self._roster_path)
-            try:
-                write_dataframe_csv(self._frame, self._csv_path)
-            except (OSError, ValueError) as error:
-                try:
-                    write_dataframe_csv(self._roster, self._roster_path)
-                except (OSError, ValueError) as rollback_error:
-                    message = (
-                        f"Impossibile salvare il file CSV dei giocatori:\n{error}\n\n"
-                        "Inoltre non è stato possibile ripristinare la lista "
-                        f"giocatori:\n{rollback_error}"
-                    )
-                else:
-                    message = f"Impossibile salvare il file CSV:\n{error}"
-                QMessageBox.critical(self, "Errore", message)
-                return
-        except (OSError, ValueError) as error:
-            QMessageBox.critical(
-                self,
-                "Errore",
-                f"Impossibile salvare la lista giocatori:\n{error}",
-            )
+            self._session.save(self._roster_path, self._csv_path)
+        except AuctionSaveError as error:
+            QMessageBox.critical(self, "Errore", str(error))
             return
 
-        self._roster = updated_roster
-        self._existing_player_keys = self._get_player_keys(self._roster)
-        self._pending_purchases.clear()
-        self._has_unsaved_changes = False
-        self._saved_once = True
         self._render_table()
-        self._on_saved(self._roster.copy())
+        self._on_saved(self._session.roster.copy())
         self.save_button.setText("Salva e chiudi")
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self._has_unsaved_changes:
+        if self._session.has_unsaved_changes:
             answer = QMessageBox.question(
                 self,
                 "Modifiche non salvate",

@@ -4,10 +4,10 @@ import os
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import TextIO
+from typing import IO
 
 
-def atomic_write(path: Path, write: Callable[[TextIO], None]) -> None:
+def atomic_write(path: Path, write: Callable[[IO[str]], None]) -> None:
     """Write to a temporary file next to ``path`` and atomically replace it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path: Path | None = None
@@ -22,7 +22,7 @@ def atomic_write(path: Path, write: Callable[[TextIO], None]) -> None:
             delete=False,
         ) as temporary_file:
             temporary_path = Path(temporary_file.name)
-            write(temporary_file)
+            write(temporary_file.file)
             temporary_file.flush()
             os.fsync(temporary_file.fileno())
         os.replace(temporary_path, path)

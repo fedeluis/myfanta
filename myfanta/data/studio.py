@@ -2,7 +2,7 @@
 
 import math
 from datetime import datetime, timedelta
-from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
+from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +17,7 @@ from ..constants import (
     POSITION_SHEETS,
 )
 from ..settings import FasciaScale, read_fascia_scale, read_league_budget
+from .storage import write_dataframe_csv
 
 
 def credits_from_percent(percent: float, budget: float) -> int:
@@ -33,6 +34,25 @@ def percent_from_credits(credits: int, budget: float) -> float:
             Decimal("0.1"), rounding=ROUND_HALF_UP
         )
     )
+
+
+def prepare_studio_save(
+    frame: pd.DataFrame, budget: float, credit_mode: bool
+) -> pd.DataFrame:
+    """Recalculate the inactive limit using the budget at save time."""
+    frame = frame.copy()
+    if credit_mode:
+        if (frame["Massimo_crediti"] > budget).any():
+            raise ValueError("I crediti massimi non possono superare il budget.")
+        frame["Massimo"] = [
+            percent_from_credits(int(value), budget)
+            for value in frame["Massimo_crediti"]
+        ]
+    else:
+        frame["Massimo_crediti"] = [
+            credits_from_percent(float(value), budget) for value in frame["Massimo"]
+        ]
+    return frame
 
 
 def _scale_fvm_for_budget(values: pd.Series, budget: float) -> pd.Series:
@@ -64,15 +84,19 @@ def _scale_fvm_for_budget(values: pd.Series, budget: float) -> pd.Series:
 def create_studio_csvs(
     excel_path: Path,
     fascia_scale: FasciaScale | None = None,
+    budget: float | None = None,
 ) -> list[Path]:
     """Import all player sheets and save normalized CSV files beside the workbook."""
     if fascia_scale is None:
         fascia_scale = read_fascia_scale()
-    budget = read_league_budget()
+    if budget is None:
+        budget = read_league_budget()
     frames: dict[str, pd.DataFrame] = {}
 
     with pd.ExcelFile(excel_path) as workbook:
-        missing_sheets = [sheet for sheet in POSITION_SHEETS if sheet not in workbook.sheet_names]
+        missing_sheets = [
+            sheet for sheet in POSITION_SHEETS if sheet not in workbook.sheet_names
+        ]
         if missing_sheets:
             raise ValueError(
                 f"Nel file Excel mancano i fogli: {', '.join(missing_sheets)}."
@@ -80,7 +104,9 @@ def create_studio_csvs(
 
         for sheet in POSITION_SHEETS:
             source = workbook.parse(sheet_name=sheet, header=1)
-            missing_columns = [column for column in PLAYER_COLUMNS if column not in source.columns]
+            missing_columns = [
+                column for column in PLAYER_COLUMNS if column not in source.columns
+            ]
             if missing_columns:
                 raise ValueError(
                     f"Nel foglio {sheet} mancano le colonne: {', '.join(missing_columns)}."
@@ -110,7 +136,16 @@ def create_studio_csvs(
     output_paths = []
     for sheet, frame in frames.items():
         output_path = output_dir / f"MyFanta_{sheet}_{timestamp:%y%m%d_%H%M%S}.csv"
-        frame.to_csv(output_path, index=False, encoding="utf-8")
+        try:
+            write_dataframe_csv(frame, output_path)
+        except (OSError, ValueError) as error:
+            if not output_paths:
+                raise
+            created = "\n".join(str(path) for path in output_paths)
+            raise OSError(
+                f"Impossibile creare {output_path}: {error}\n"
+                f"File già creati, da verificare o rimuovere:\n{created}"
+            ) from error
         output_paths.append(output_path)
     return output_paths
 
@@ -118,10 +153,7 @@ def create_studio_csvs(
 def _invalid_fascia_message(fascia_scale: FasciaScale) -> str:
     values = fascia_scale.values
     if values and list(values) == list(range(values[0], values[-1] + 1)):
-        return (
-            "La colonna Fascia deve contenere valori "
-            f"da {values[0]} a {values[-1]}."
-        )
+        return f"La colonna Fascia deve contenere valori da {values[0]} a {values[-1]}."
     return (
         "La colonna Fascia deve contenere uno dei valori: "
         + ", ".join(str(value) for value in values)
@@ -140,7 +172,9 @@ def read_studio_csv(
     frame = pd.read_csv(csv_path, keep_default_na=False)
     missing_columns = [column for column in CSV_COLUMNS if column not in frame.columns]
     if missing_columns:
-        raise ValueError(f"Nel file CSV mancano le colonne: {', '.join(missing_columns)}.")
+        raise ValueError(
+            f"Nel file CSV mancano le colonne: {', '.join(missing_columns)}."
+        )
 
     frame = frame.loc[
         :, [column for column in CSV_COLUMNS if column in frame.columns]
@@ -151,9 +185,10 @@ def read_studio_csv(
     except (TypeError, ValueError, OverflowError) as error:
         raise ValueError(_invalid_fascia_message(fascia_scale)) from error
 
-    if not (numeric_values == fascia_values).all() or not fascia_values.isin(
-        fascia_scale.values
-    ).all():
+    if (
+        not (numeric_values == fascia_values).all()
+        or not fascia_values.isin(fascia_scale.values).all()
+    ):
         raise ValueError(_invalid_fascia_message(fascia_scale))
 
     frame["Fascia"] = pd.Categorical(
@@ -169,16 +204,14 @@ def read_studio_csv(
         if not all(math.isfinite(float(value)) for value in frame[column]):
             raise ValueError(f"La colonna {column} deve contenere numeri validi.")
 
-    if not frame["Massimo"].between(
-        MIN_MAXIMO_PERCENT, MAX_MAXIMO_PERCENT
-    ).all():
-        raise ValueError(
-            "La colonna Massimo deve contenere percentuali da 0 a 100."
-        )
+    if not frame["Massimo"].between(MIN_MAXIMO_PERCENT, MAX_MAXIMO_PERCENT).all():
+        raise ValueError("La colonna Massimo deve contenere percentuali da 0 a 100.")
 
     credits = frame["Massimo_crediti"]
     if not ((credits >= 0) & (credits % 1 == 0)).all():
-        raise ValueError("La colonna Massimo_crediti deve contenere interi non negativi.")
+        raise ValueError(
+            "La colonna Massimo_crediti deve contenere interi non negativi."
+        )
     frame["Massimo_crediti"] = credits.astype("int64")
     frame = frame.loc[:, CSV_COLUMNS]
     return frame
@@ -187,9 +220,7 @@ def read_studio_csv(
 def sort_studio_frame(frame: pd.DataFrame) -> pd.DataFrame:
     """Sort studio rows by descending Fascia and then descending numeric FVM."""
     sorted_frame = frame.copy()
-    sorted_frame["_FVM_sort"] = pd.to_numeric(
-        sorted_frame["FVM"], errors="coerce"
-    )
+    sorted_frame["_FVM_sort"] = pd.to_numeric(sorted_frame["FVM"], errors="coerce")
     sorted_frame["_original_order"] = range(len(sorted_frame))
     return (
         sorted_frame.sort_values(
@@ -200,3 +231,12 @@ def sort_studio_frame(frame: pd.DataFrame) -> pd.DataFrame:
         .drop(columns=["_FVM_sort", "_original_order"])
         .reset_index(drop=True)
     )
+
+
+def save_studio_csv(
+    path: Path, frame: pd.DataFrame, budget: float, credit_mode: bool
+) -> pd.DataFrame:
+    """Recalculate limits, sort, and persist the studio frame."""
+    saved = sort_studio_frame(prepare_studio_save(frame, budget, credit_mode))
+    write_dataframe_csv(saved, path)
+    return saved

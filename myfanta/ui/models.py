@@ -8,7 +8,11 @@ from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt, pyqtSignal
 from PyQt6.QtWidgets import QWidget
 
 from ..constants import MAX_MAXIMO_PERCENT, MIN_MAXIMO_PERCENT, STUDIO_COLUMNS
-from ..data.studio import credits_from_percent, percent_from_credits
+from ..data.studio import (
+    credits_from_percent,
+    percent_from_credits,
+    prepare_studio_save,
+)
 from ..settings import FasciaScale, read_fascia_scale, read_league_budget
 
 
@@ -23,7 +27,9 @@ class StudioTableModel(QAbstractTableModel):
         budget: float | None = None,
     ) -> None:
         super().__init__(parent)
-        self._fascia_scale = fascia_scale if fascia_scale is not None else read_fascia_scale()
+        self._fascia_scale = (
+            fascia_scale if fascia_scale is not None else read_fascia_scale()
+        )
         self._frame = frame.reset_index(drop=True)
         self.budget = read_league_budget() if budget is None else budget
         self.credit_mode = False
@@ -39,7 +45,9 @@ class StudioTableModel(QAbstractTableModel):
         column = STUDIO_COLUMNS.index("Massimo")
         self.headerDataChanged.emit(Qt.Orientation.Horizontal, column, column)
         if self.rowCount():
-            self.dataChanged.emit(self.index(0, column), self.index(self.rowCount() - 1, column))
+            self.dataChanged.emit(
+                self.index(0, column), self.index(self.rowCount() - 1, column)
+            )
 
     def data(
         self, index: QModelIndex, role: Qt.ItemDataRole = Qt.ItemDataRole.DisplayRole
@@ -48,7 +56,9 @@ class StudioTableModel(QAbstractTableModel):
             return None
 
         column = STUDIO_COLUMNS[index.column()]
-        actual_column = "Massimo_crediti" if column == "Massimo" and self.credit_mode else column
+        actual_column = (
+            "Massimo_crediti" if column == "Massimo" and self.credit_mode else column
+        )
         value = self._frame.at[index.row(), actual_column]
 
         if role == Qt.ItemDataRole.EditRole:
@@ -163,23 +173,9 @@ class StudioTableModel(QAbstractTableModel):
         return self._frame.copy()
 
     def dataframe_for_save(self, budget: float) -> pd.DataFrame:
-        frame = self.to_dataframe()
-        if self.credit_mode:
-            if (frame["Massimo_crediti"] > budget).any():
-                raise ValueError("I crediti massimi non possono superare il budget.")
-            frame["Massimo"] = [
-                percent_from_credits(int(value), budget)
-                for value in frame["Massimo_crediti"]
-            ]
-        else:
-            frame["Massimo_crediti"] = [
-                credits_from_percent(float(value), budget) for value in frame["Massimo"]
-            ]
-        return frame
+        return prepare_studio_save(self._frame, budget, self.credit_mode)
 
-    def apply_value_to_rows(
-        self, rows: list[int], column: str, value: object
-    ) -> bool:
+    def apply_value_to_rows(self, rows: list[int], column: str, value: object) -> bool:
         if column not in ("Fascia", "Massimo") or not rows:
             return False
         if any(row < 0 or row >= self.rowCount() for row in rows):

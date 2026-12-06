@@ -33,7 +33,9 @@ class FasciaDelegate(QStyledItemDelegate):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self._fascia_scale = fascia_scale if fascia_scale is not None else read_fascia_scale()
+        self._fascia_scale = (
+            fascia_scale if fascia_scale is not None else read_fascia_scale()
+        )
 
     def createEditor(
         self, parent: QWidget, option: object, index: QModelIndex
@@ -45,7 +47,9 @@ class FasciaDelegate(QStyledItemDelegate):
 
     def setEditorData(self, editor: QWidget, index: QModelIndex) -> None:
         if isinstance(editor, QComboBox):
-            editor.setCurrentIndex(editor.findData(index.data(Qt.ItemDataRole.EditRole)))
+            editor.setCurrentIndex(
+                editor.findData(index.data(Qt.ItemDataRole.EditRole))
+            )
 
     def setModelData(
         self, editor: QWidget, model: QAbstractTableModel, index: QModelIndex
@@ -80,4 +84,6 @@ class NumericDelegate(QStyledItemDelegate):
         self, editor: QWidget, model: QAbstractTableModel, index: QModelIndex
     ) -> None:
         if isinstance(editor, QLineEdit) and editor.hasAcceptableInput():
-            model.setData(index, editor.text().replace(",", "."), Qt.ItemDataRole.EditRole)
+            model.setData(
+                index, editor.text().replace(",", "."), Qt.ItemDataRole.EditRole
+            )

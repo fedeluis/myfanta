@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-
 POSITION_SHEETS = ("Portieri", "Difensori", "Centrocampisti", "Attaccanti")
 PLAYER_COLUMNS = ("Nome", "Squadra", "Qt.A", "FVM")
 STUDIO_COLUMNS = (*PLAYER_COLUMNS, "Fascia", "Massimo", "Appunti")
