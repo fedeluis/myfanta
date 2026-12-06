@@ -2,13 +2,16 @@ import math
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
 
-from myfanta.constants import ROSTER_COLUMNS
+from myfanta.constants import CSV_COLUMNS, ROSTER_COLUMNS
+from myfanta.data.auction import AuctionSaveError, AuctionSession
 from myfanta.data.storage import read_player_list, write_dataframe_csv
 from myfanta.data.studio import _scale_fvm_for_budget
+from myfanta.fileio import atomic_write
 from myfanta.formatting import format_credits
 
 
@@ -33,9 +36,7 @@ def as_plain_list(values) -> list:
 
 class ScaleFvmTests(unittest.TestCase):
     def test_matches_legacy_loop(self) -> None:
-        values = pd.Series(
-            [0, 1, 12.5, 100, 333.33, 999.9, 0.4, 7, 55.55, 1000] * 5
-        )
+        values = pd.Series([0, 1, 12.5, 100, 333.33, 999.9, 0.4, 7, 55.55, 1000] * 5)
         for budget in (1, 250, 500, 1000, 777.7):
             with self.subTest(budget=budget):
                 result = _scale_fvm_for_budget(values, budget)
@@ -88,9 +89,7 @@ class PlayerListTests(unittest.TestCase):
     def test_decimal_expenses_stay_float(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "lista.csv"
-            path.write_text(
-                "Ruolo,Nome,Spesa\nPortieri,Rossi,10.5\n", encoding="utf-8"
-            )
+            path.write_text("Ruolo,Nome,Spesa\nPortieri,Rossi,10.5\n", encoding="utf-8")
             loaded = read_player_list(path, {"Portieri"})
             self.assertEqual(loaded["Spesa"].tolist(), [10.5])
 
@@ -110,6 +109,88 @@ class PlayerListTests(unittest.TestCase):
                     path.write_text(content, encoding="utf-8")
                     with self.assertRaisesRegex(ValueError, message):
                         read_player_list(path, {"Portieri"})
+
+
+class AtomicWriteTests(unittest.TestCase):
+    def test_write_failure_preserves_existing_file_and_removes_temporary_file(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "data.csv"
+            path.write_text("originale", encoding="utf-8")
+
+            def failing_write(file) -> None:
+                file.write("parziale")
+                raise OSError("disco pieno")
+
+            with self.assertRaisesRegex(OSError, "disco pieno"):
+                atomic_write(path, failing_write)
+            self.assertEqual(path.read_text(encoding="utf-8"), "originale")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+
+class AuctionSessionTests(unittest.TestCase):
+    def make_session(self) -> AuctionSession:
+        frame = pd.DataFrame(
+            [
+                ["Rossi", "ABC", 1, 2, 1, 1, 5, ""],
+                [" Bianchi ", "ABC", 1, 2, 1, 1, 5, ""],
+                ["bianchi", "DEF", 1, 2, 1, 1, 5, ""],
+            ],
+            columns=CSV_COLUMNS,
+        )
+        roster = pd.DataFrame([["Portieri", " ROSSI ", 10]], columns=ROSTER_COLUMNS)
+        return AuctionSession("Portieri", 2, frame, roster)
+
+    def test_purchase_rejects_duplicates_and_full_roster(self) -> None:
+        session = self.make_session()
+        self.assertFalse(session.purchase(0, 3))
+        self.assertTrue(session.purchase(1, 3))
+        self.assertFalse(session.purchase(2, 4))
+        self.assertEqual(session.acquired_count, 2)
+        session.delete(1)
+        self.assertTrue(session.purchase(2, 4))
+        self.assertEqual(session.row_name(2), "bianchi")
+
+    def test_save_rollback_preserves_pending_changes(self) -> None:
+        session = self.make_session()
+        session.purchase(1, 3)
+        roster_path, csv_path = Path("roster.csv"), Path("studio.csv")
+        writer = Mock(side_effect=[None, OSError("disco pieno"), None])
+        with self.assertRaisesRegex(AuctionSaveError, "disco pieno"):
+            session.save(roster_path, csv_path, writer)
+        self.assertEqual(writer.call_args_list[0].args[1], roster_path)
+        self.assertEqual(writer.call_args_list[1].args[1], csv_path)
+        pd.testing.assert_frame_equal(writer.call_args_list[2].args[0], session.roster)
+        self.assertTrue(session.has_unsaved_changes)
+        self.assertEqual(session.pending_purchases, {1: 3})
+
+    def test_save_reports_failed_rollback(self) -> None:
+        session = self.make_session()
+        session.purchase(1, 3)
+        writer = Mock(side_effect=[None, OSError("csv"), OSError("ripristino")])
+        with self.assertRaisesRegex(AuctionSaveError, "ripristino"):
+            session.save(Path("roster.csv"), Path("studio.csv"), writer)
+        self.assertTrue(session.has_unsaved_changes)
+
+    def test_failed_csv_write_restores_roster_on_disk(self) -> None:
+        session = self.make_session()
+        session.purchase(1, 3)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            roster_path = Path(temp_dir) / "roster.csv"
+            csv_path = Path(temp_dir) / "studio.csv"
+            write_dataframe_csv(session.roster, roster_path)
+
+            def writer(frame: pd.DataFrame, path: Path) -> None:
+                if path == csv_path:
+                    raise OSError("csv")
+                write_dataframe_csv(frame, path)
+
+            with self.assertRaises(AuctionSaveError):
+                session.save(roster_path, csv_path, writer)
+            restored = pd.read_csv(roster_path, keep_default_na=False)
+            pd.testing.assert_frame_equal(restored, session.roster)
+            self.assertEqual(session.pending_purchases, {1: 3})
 
 
 class FormatCreditsTests(unittest.TestCase):

@@ -13,14 +13,16 @@ Il codice è organizzato nel pacchetto `myfanta`:
 - `myfanta/constants.py` — colonne, percorsi e valori costanti condivisi.
 - `myfanta/settings.py` — lettura, validazione e scrittura dei file JSON di
   configurazione.
+- `myfanta/paths.py` — percorsi di configurazione e dati, sostituibili nei test.
 - `myfanta/fileio.py` — scrittura atomica dei file (nessun file corrotto in caso
   di errore a metà scrittura).
 - `myfanta/formatting.py` — formattazione dei crediti.
 - `myfanta/data/` — accesso ai dati: `storage.py` (CSV e lista giocatori),
-  `studio.py` (importazione Excel, lettura e ordinamento dei CSV di studio).
-- `myfanta/ui/` — interfaccia Qt: `main_window.py` (finestra principale),
-  `auction.py` (finestra d'asta), `models.py` e `delegates.py` (tabella Studio),
-  `config_editor.py` (editor della configurazione).
+  `studio.py` (importazione Excel e regole Studio), `auction.py` (stato e
+  salvataggio dell'asta, indipendenti da Qt).
+- `myfanta/ui/` — interfaccia Qt: `main_window.py` (navigazione), `studio_page.py`
+  e `auction_page.py` (pagine), `auction.py` (finestra d'asta), `models.py` e
+  `delegates.py` (tabella Studio), `config_editor.py` (editor della configurazione).
 - `main.py` — punto di ingresso.
 
 ## Configurazione
@@ -37,28 +39,38 @@ chiave-valore esistenti (modificabili) e permette di aggiungerne di nuove con
 **Aggiungi coppia**. I valori numerici vengono salvati come numeri, gli altri come
 testo. Le chiavi vuote o duplicate vengono segnalate al salvataggio. Le modifiche
 alla composizione della squadra e alle fasce hanno effetto al prossimo avvio,
-mentre il budget viene riletto a ogni importazione e a ogni apertura dell'asta.
+mentre il budget viene riletto a ogni importazione, salvataggio in Studio e
+apertura dell'asta.
 
 ## Modalità Studio
 
-In modalità **Studio**, seleziona il file Excel delle quotazioni. L'app crea accanto
-al file quattro CSV (`MyFanta_<ruolo>_<data_ora>.csv`) e permette di aprirne uno
-per modificare Fascia, Appunti e Massimo. Puoi cercare per nome, selezionare più
-righe con Ctrl/Shift e applicare a tutte la stessa Fascia o lo stesso Massimo.
-Massimo parte da 1 ed è espresso in percentuale (1-100). Al salvataggio le righe
-vengono ordinate per Fascia decrescente e, a parità di fascia, per FVM decrescente.
+In modalità **Studio**, seleziona un CSV di studio già creato per riprendere il
+lavoro, oppure il file Excel delle quotazioni. Nel secondo caso l'app crea accanto
+al file quattro CSV (`MyFanta_<ruolo>_<data_ora>.csv`) e permette di aprirne uno.
+Puoi modificare Fascia e Appunti e scegliere tra **Perc. massima** e **Val. massimo**.
+La percentuale va da 0 a 100, con una cifra decimale inseribile con virgola o punto;
+i crediti sono interi da 0 al budget. Puoi cercare per nome, selezionare più righe
+con Ctrl/Shift e applicare a tutte lo stesso valore.
+
+Il CSV salva entrambe le rappresentazioni: al salvataggio quella non selezionata
+viene ricalcolata per tutte le righe usando il budget corrente. I crediti sono
+arrotondati all'intero più vicino (i mezzi per eccesso), senza superare il budget;
+la percentuale calcolata dai crediti è arrotondata a una cifra decimale. Cambiare
+modalità può quindi causare differenze dovute agli arrotondamenti. I CSV creati
+prima dell'aggiunta della colonna crediti non sono compatibili e vanno rigenerati.
+Le righe vengono ordinate per Fascia decrescente e, a parità di fascia, per FVM decrescente.
 Nei CSV iniziali il FVM viene proporzionato dal budget di riferimento di 1000 a
 quello impostato in `conf/regole_lega.json`, arrotondando il risultato per eccesso.
-Dopo il primo salvataggio il pulsante diventa **Salva e chiudi** e consente di
-passare a un altro CSV.
+Dopo il primo salvataggio, **Salva e chiudi** torna alla schermata iniziale,
+mentre **Salva e apri altro** permette di selezionare un altro CSV.
 
 ## Modalità Asta
 
 In modalità **Asta**, le colonne e i posti disponibili sono letti da
 `conf/composizione_squadra.json`; gli acquisti sono registrati in
 `data/lista_giocatori.csv`. Premi **Apri CSV** sotto al ruolo desiderato e seleziona
-il CSV di studio corrispondente. La colonna Massimo mostra il limite in crediti
-calcolato come percentuale del budget in `conf/regole_lega.json`. **Acquista**
+il CSV di studio corrispondente. La colonna **Val. massimo** mostra i crediti
+salvati nel CSV, senza ricalcolarli se il budget è cambiato. **Acquista**
 chiede la spesa, **Elimina** rimuove il giocatore dal CSV di studio; **Salva**
 applica le modifiche e aggiorna la rosa. La finestra non consente di superare il
 numero di posti configurato per il ruolo e mostra la spesa del ruolo e il budget
@@ -67,6 +79,26 @@ in verde oliva. Nella finestra principale sono visibili i crediti spesi totali e
 per ciascun ruolo, la spesa e la percentuale del budget utilizzato. **Salva e chiudi**
 torna alla finestra principale.
 
-## Test
+Le scritture dei singoli file sono atomiche. Il salvataggio dell'asta aggiorna
+però due file distinti: se il secondo salvataggio fallisce, l'app tenta di
+ripristinare la lista giocatori e segnala eventuali errori di ripristino. Una
+chiusura improvvisa tra le due scritture non è una transazione atomica: in quel
+caso controlla entrambi i file prima di proseguire. Anche l'importazione Excel
+può creare solo una parte dei CSV se si verifica un errore; i file già creati
+vengono indicati nel messaggio.
 
-I test si eseguono con `python -m unittest discover -s tests`.
+## Sviluppo e test
+
+Installa gli strumenti con `python -m pip install -r requirements-dev.txt`.
+I controlli eseguiti anche in CI sono:
+
+```sh
+python -m ruff check .
+python -m ruff format --check .
+python -m mypy
+QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests
+```
+
+Il controllo dei tipi è introdotto gradualmente e per ora copre soltanto
+`fileio.py`, `formatting.py` e `paths.py`. Per formattare il codice usa
+`python -m ruff format .`.

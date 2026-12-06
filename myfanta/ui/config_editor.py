@@ -60,15 +60,13 @@ class ConfigFilesDialog(QDialog):
             layout.addWidget(empty_label)
 
         for path in config_files:
-            button = QPushButton(path.name)
+            label = path.stem.replace("_", " ")
+            button = QPushButton(label[:1].upper() + label[1:])
             button.setMinimumHeight(36)
             button.clicked.connect(self._editor_opener(path))
             layout.addWidget(button)
 
         layout.addStretch()
-        close_button = QPushButton("Chiudi")
-        close_button.clicked.connect(self.accept)
-        layout.addWidget(close_button, alignment=Qt.AlignmentFlag.AlignRight)
 
     def _editor_opener(self, path: Path) -> Callable[[], None]:
         def open_editor() -> None:
