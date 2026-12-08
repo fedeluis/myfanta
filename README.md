@@ -40,7 +40,9 @@ chiave-valore esistenti (modificabili) e permette di aggiungerne di nuove con
 testo. Le chiavi vuote o duplicate vengono segnalate al salvataggio. Le modifiche
 alla composizione della squadra e alle fasce hanno effetto al prossimo avvio,
 mentre il budget viene riletto a ogni importazione, salvataggio in Studio e
-apertura dell'asta.
+apertura dell'asta. Dalla stessa finestra è disponibile **Ripristina asta**, che
+previa conferma elimina `data/giocatori_acquistati.csv` e
+`data/giocatori_chiamati.csv` per iniziare una nuova asta.
 
 ## Modalità Studio
 
@@ -69,28 +71,32 @@ mentre **Salva e apri altro** permette di selezionare un altro CSV.
 ## Modalità Asta
 
 In modalità **Asta**, le colonne e i posti disponibili sono letti da
-`conf/composizione_squadra.json`; gli acquisti sono registrati in
-`data/lista_giocatori.csv`. Premi **Apri CSV** sotto al ruolo desiderato e seleziona
-il CSV di studio corrispondente. La colonna **Val. massimo** mostra i crediti
-salvati nel CSV, senza ricalcolarli se il budget è cambiato. **Acquista**
-chiede la spesa, **Elimina** rimuove il giocatore dal CSV di studio; **Salva**
-applica le modifiche e aggiorna la rosa. La finestra non consente di superare il
-numero di posti configurato per il ruolo e mostra la spesa del ruolo e il budget
+`conf/composizione_squadra.json`; all'apertura vengono preparati i file
+`data/giocatori_acquistati.csv` e `data/giocatori_chiamati.csv`. Premi **Apri CSV**
+sotto al ruolo desiderato e seleziona il CSV di studio corrispondente. La colonna
+**Val. massimo** mostra i crediti salvati nel CSV, senza ricalcolarli se il budget
+è cambiato. **Acquista** chiede la spesa, **Elimina** segna il giocatore come
+chiamato/eliminato (riga rossa con testo bianco, pulsante **Ripristina** e pulsante
+**Eliminato** disabilitato) senza modificare il CSV di studio; **Ripristina**
+annulla l'eliminazione. Sui giocatori acquistati il pulsante di eliminazione è
+vuoto e disabilitato. **Salva** applica le modifiche su `giocatori_acquistati.csv`
+e `giocatori_chiamati.csv` e aggiorna la rosa. La finestra non consente di superare
+il numero di posti configurato per il ruolo e mostra la spesa del ruolo e il budget
 residuo complessivo, aggiornandoli a ogni salvataggio. Gli acquisti sono evidenziati
 in verde oliva. Nella finestra principale sono visibili i crediti spesi totali e,
 per ciascun ruolo, la spesa e la percentuale del budget utilizzato. **Salva e chiudi**
-torna alla finestra principale.
+torna alla pagina dell'asta.
 
 Il pulsante ↗ alla colonna **Link** apre la scheda del giocatore su Fantacalcio.it;
 è disabilitato quando mancano i dati necessari per costruire il collegamento.
 
 Le scritture dei singoli file sono atomiche. Il salvataggio dell'asta aggiorna
-però due file distinti: se il secondo salvataggio fallisce, l'app tenta di
-ripristinare la lista giocatori e segnala eventuali errori di ripristino. Una
-chiusura improvvisa tra le due scritture non è una transazione atomica: in quel
-caso controlla entrambi i file prima di proseguire. Anche l'importazione Excel
-può creare solo una parte dei CSV se si verifica un errore; i file già creati
-vengono indicati nel messaggio.
+però due file distinti (`giocatori_acquistati.csv` e `giocatori_chiamati.csv`):
+se il secondo salvataggio fallisce, l'app tenta di ripristinare il primo file e
+segnala eventuali errori di ripristino. Una chiusura improvvisa tra le due scritture
+non è una transazione atomica: in quel caso controlla entrambi i file prima di
+proseguire. Anche l'importazione Excel può creare solo una parte dei CSV se si
+verifica un errore; i file già creati vengono indicati nel messaggio.
 
 ## Sviluppo e test
 

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from ..constants import CSV_COLUMNS, ROSTER_COLUMNS
+from ..constants import CALLED_COLUMNS, CSV_COLUMNS, ROSTER_COLUMNS
 from .storage import write_dataframe_csv
 
 
@@ -15,15 +15,26 @@ class AuctionSaveError(Exception):
 
 class AuctionSession:
     def __init__(
-        self, role: str, max_slots: int, frame: pd.DataFrame, roster: pd.DataFrame
+        self,
+        role: str,
+        max_slots: int,
+        frame: pd.DataFrame,
+        roster: pd.DataFrame,
+        called: pd.DataFrame | None = None,
     ) -> None:
         self.role = role
         self.max_slots = max_slots
         self.frame = frame.loc[:, CSV_COLUMNS].reset_index(drop=True).copy()
         self.roster = roster.copy()
+        self.called = (
+            called.loc[:, CALLED_COLUMNS].copy()
+            if called is not None
+            else pd.DataFrame(columns=CALLED_COLUMNS)
+        )
         self.row_ids = list(range(len(self.frame)))
         self.pending_purchases: dict[int, int] = {}
-        self.has_unsaved_changes = False
+        self.pending_eliminations: set[int] = set()
+        self.pending_restorations: set[tuple[str, str]] = set()
         self.saved_once = False
 
     @staticmethod
@@ -32,6 +43,14 @@ class AuctionSession:
 
     def row_name(self, row_id: int) -> str:
         return str(self.frame.iloc[self.row_ids.index(row_id)]["Nome"]).strip()
+
+    @property
+    def has_unsaved_changes(self) -> bool:
+        return bool(
+            self.pending_purchases
+            or self.pending_eliminations
+            or self.pending_restorations
+        )
 
     @property
     def acquired_count(self) -> int:
@@ -56,11 +75,32 @@ class AuctionSession:
         keys = self.acquired_keys() if acquired_keys is None else acquired_keys
         return self._player_key(self.role, name) in keys
 
+    def _saved_called_keys(self) -> set[tuple[str, str]]:
+        return {
+            self._player_key(str(role), str(name))
+            for role, name in zip(self.called["Ruolo"], self.called["Nome"])
+        }
+
+    def eliminated_keys(self) -> set[tuple[str, str]]:
+        keys = self._saved_called_keys() - self.pending_restorations
+        keys.update(
+            self._player_key(self.role, self.row_name(row_id))
+            for row_id in self.pending_eliminations
+        )
+        return keys
+
+    def is_eliminated(
+        self, name: str, eliminated_keys: set[tuple[str, str]] | None = None
+    ) -> bool:
+        keys = self.eliminated_keys() if eliminated_keys is None else eliminated_keys
+        return self._player_key(self.role, name) in keys
+
     def purchase(self, row_id: int, price: int) -> bool:
         name = self.row_name(row_id)
         if (
             not name
             or self.is_acquired(name)
+            or self.is_eliminated(name)
             or self.acquired_count >= self.max_slots
             or isinstance(price, bool)
             or not isinstance(price, int)
@@ -68,20 +108,38 @@ class AuctionSession:
         ):
             return False
         self.pending_purchases[row_id] = price
-        self.has_unsaved_changes = True
         return True
 
-    def delete(self, row_id: int) -> None:
-        position = self.row_ids.index(row_id)
-        self.frame = self.frame.drop(self.frame.index[position]).reset_index(drop=True)
-        self.row_ids.pop(position)
-        self.pending_purchases.pop(row_id, None)
-        self.has_unsaved_changes = True
+    def eliminate(self, row_id: int) -> bool:
+        name = self.row_name(row_id)
+        if not name or self.is_acquired(name) or self.is_eliminated(name):
+            return False
+        key = self._player_key(self.role, name)
+        if key in self.pending_restorations:
+            self.pending_restorations.remove(key)
+        else:
+            self.pending_eliminations.add(row_id)
+        return True
+
+    def restore(self, row_id: int) -> bool:
+        name = self.row_name(row_id)
+        if not name or self.is_acquired(name) or not self.is_eliminated(name):
+            return False
+        key = self._player_key(self.role, name)
+        if row_id in self.pending_eliminations:
+            self.pending_eliminations.remove(row_id)
+        elif key in self._saved_called_keys():
+            self.pending_restorations.add(key)
+        else:
+            for pending_id in list(self.pending_eliminations):
+                if self._player_key(self.role, self.row_name(pending_id)) == key:
+                    self.pending_eliminations.remove(pending_id)
+        return True
 
     def save(
         self,
         roster_path: Path,
-        csv_path: Path,
+        called_path: Path,
         writer: Callable[[pd.DataFrame, Path], None] = write_dataframe_csv,
     ) -> None:
         purchases = [
@@ -100,28 +158,60 @@ class AuctionSession:
                 ignore_index=True,
             )
 
+        if self.pending_restorations:
+            keep_mask = [
+                self._player_key(str(role), str(name)) not in self.pending_restorations
+                for role, name in zip(self.called["Ruolo"], self.called["Nome"])
+            ]
+            updated_called = self.called.loc[keep_mask, CALLED_COLUMNS].reset_index(
+                drop=True
+            )
+        else:
+            updated_called = self.called.loc[:, CALLED_COLUMNS].copy()
+
+        existing_called_keys = {
+            self._player_key(str(role), str(name))
+            for role, name in zip(updated_called["Ruolo"], updated_called["Nome"])
+        }
+        eliminations = []
+        for row_id in self.row_ids:
+            if row_id not in self.pending_eliminations:
+                continue
+            name = self.row_name(row_id)
+            key = self._player_key(self.role, name)
+            if key not in existing_called_keys:
+                existing_called_keys.add(key)
+                eliminations.append({"Ruolo": self.role, "Nome": name})
+        if eliminations:
+            updated_called = pd.concat(
+                [updated_called, pd.DataFrame(eliminations, columns=CALLED_COLUMNS)],
+                ignore_index=True,
+            )
+
         try:
             writer(updated_roster, roster_path)
         except (OSError, ValueError) as error:
             raise AuctionSaveError(
-                f"Impossibile salvare la lista giocatori:\n{error}"
+                f"Impossibile salvare i giocatori acquistati:\n{error}"
             ) from error
         try:
-            writer(self.frame, csv_path)
+            writer(updated_called, called_path)
         except (OSError, ValueError) as error:
             try:
                 writer(self.roster, roster_path)
             except (OSError, ValueError) as rollback_error:
                 raise AuctionSaveError(
-                    f"Impossibile salvare il file CSV dei giocatori:\n{error}\n\n"
-                    "Inoltre non è stato possibile ripristinare la lista "
-                    f"giocatori:\n{rollback_error}"
+                    f"Impossibile salvare i giocatori chiamati:\n{error}\n\n"
+                    "Inoltre non è stato possibile ripristinare i giocatori "
+                    f"acquistati:\n{rollback_error}"
                 ) from error
             raise AuctionSaveError(
-                f"Impossibile salvare il file CSV:\n{error}"
+                f"Impossibile salvare i giocatori chiamati:\n{error}"
             ) from error
 
         self.roster = updated_roster
+        self.called = updated_called
         self.pending_purchases.clear()
-        self.has_unsaved_changes = False
+        self.pending_eliminations.clear()
+        self.pending_restorations.clear()
         self.saved_once = True

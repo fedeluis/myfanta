@@ -21,7 +21,7 @@ from ..constants import (
     PURCHASED_ROW_BACKGROUND,
     PURCHASED_ROW_FOREGROUND,
 )
-from ..data.storage import read_player_list
+from ..data.storage import read_called_players, read_player_list
 from ..data.studio import read_studio_csv
 from ..formatting import format_credits
 from ..paths import ApplicationPaths
@@ -115,7 +115,10 @@ class AuctionPage(QWidget):
 
     def start_auction(self) -> None:
         try:
-            roster = read_player_list(self.paths.player_list, set(self.composition))
+            roster = read_player_list(
+                self.paths.purchased_players, set(self.composition)
+            )
+            read_called_players(self.paths.called_players, set(self.composition))
             budget = read_league_budget(self.paths.league_rules)
         except (OSError, ValueError, pd.errors.ParserError) as error:
             QMessageBox.critical(
@@ -201,7 +204,12 @@ class AuctionPage(QWidget):
                     )
                 frame = read_studio_csv(csv_path, self.fascia_scale)
                 budget = read_league_budget(self.paths.league_rules)
-                roster = read_player_list(self.paths.player_list, set(self.composition))
+                roster = read_player_list(
+                    self.paths.purchased_players, set(self.composition)
+                )
+                called = read_called_players(
+                    self.paths.called_players, set(self.composition)
+                )
             except (
                 OSError,
                 ValueError,
@@ -222,12 +230,15 @@ class AuctionPage(QWidget):
                 csv_path=csv_path,
                 frame=frame,
                 roster=roster,
-                roster_path=self.paths.player_list,
+                roster_path=self.paths.purchased_players,
                 budget=budget,
                 on_saved=lambda updated_roster: self.refresh_auction_page(
                     updated_roster, budget
                 ),
                 fascia_scale=self.fascia_scale,
                 parent=self,
+                called=called,
+                called_path=self.paths.called_players,
             )
             dialog.exec()
+            return

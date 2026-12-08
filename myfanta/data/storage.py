@@ -1,11 +1,11 @@
-"""CSV storage helpers, including the purchased-player list."""
+"""CSV storage helpers, including the purchased- and called-player lists."""
 
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from ..constants import ROSTER_COLUMNS
+from ..constants import CALLED_COLUMNS, ROSTER_COLUMNS
 from ..fileio import atomic_write
 
 
@@ -14,10 +14,12 @@ def write_dataframe_csv(frame: pd.DataFrame, path: Path) -> None:
     atomic_write(path, lambda file: frame.to_csv(file, index=False))
 
 
-def read_player_list(path: Path, valid_roles: set[str]) -> pd.DataFrame:
-    """Read the purchased-player list, creating its header-only file if needed."""
+def _read_role_name_csv(
+    path: Path, columns: tuple[str, ...], valid_roles: set[str]
+) -> pd.DataFrame:
+    """Read a CSV keyed by (Ruolo, Nome), creating a header-only file if missing."""
     if not path.exists():
-        frame = pd.DataFrame(columns=ROSTER_COLUMNS)
+        frame = pd.DataFrame(columns=columns)
         write_dataframe_csv(frame, path)
         return frame
 
@@ -25,14 +27,11 @@ def read_player_list(path: Path, valid_roles: set[str]) -> pd.DataFrame:
         frame = pd.read_csv(path, keep_default_na=False, dtype=str)
     except pd.errors.EmptyDataError as error:
         raise ValueError(
-            f"Il file {path} è vuoto; deve contenere le colonne "
-            f"{', '.join(ROSTER_COLUMNS)}."
+            f"Il file {path} è vuoto; deve contenere le colonne {', '.join(columns)}."
         ) from error
 
-    missing_columns = [
-        column for column in ROSTER_COLUMNS if column not in frame.columns
-    ]
-    extra_columns = [column for column in frame.columns if column not in ROSTER_COLUMNS]
+    missing_columns = [column for column in columns if column not in frame.columns]
+    extra_columns = [column for column in frame.columns if column not in columns]
     if missing_columns or extra_columns:
         details = []
         if missing_columns:
@@ -41,10 +40,10 @@ def read_player_list(path: Path, valid_roles: set[str]) -> pd.DataFrame:
             details.append(f"non previste: {', '.join(extra_columns)}")
         raise ValueError(
             f"Il file {path} deve contenere solo le colonne "
-            f"{', '.join(ROSTER_COLUMNS)} ({'; '.join(details)})."
+            f"{', '.join(columns)} ({'; '.join(details)})."
         )
 
-    frame = frame.loc[:, ROSTER_COLUMNS].copy()
+    frame = frame.loc[:, columns].copy()
     for column in ("Ruolo", "Nome"):
         frame[column] = frame[column].astype("string").str.strip()
 
@@ -60,6 +59,17 @@ def read_player_list(path: Path, valid_roles: set[str]) -> pd.DataFrame:
             f"{path} contiene ruoli non presenti nella composizione della squadra: "
             f"{', '.join(unknown_roles)}."
         )
+    return frame
+
+
+def read_called_players(path: Path, valid_roles: set[str]) -> pd.DataFrame:
+    """Read the called/eliminated-player list, creating it if needed."""
+    return _read_role_name_csv(path, CALLED_COLUMNS, valid_roles)
+
+
+def read_player_list(path: Path, valid_roles: set[str]) -> pd.DataFrame:
+    """Read the purchased-player list, creating its header-only file if needed."""
+    frame = _read_role_name_csv(path, ROSTER_COLUMNS, valid_roles)
 
     try:
         expenses = pd.to_numeric(frame["Spesa"], errors="raise").astype("float64")

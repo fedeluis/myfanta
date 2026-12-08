@@ -24,5 +24,9 @@ class ApplicationPaths:
         return self.config_dir / "fasce.json"
 
     @property
-    def player_list(self) -> Path:
-        return self.data_dir / "lista_giocatori.csv"
+    def purchased_players(self) -> Path:
+        return self.data_dir / "giocatori_acquistati.csv"
+
+    @property
+    def called_players(self) -> Path:
+        return self.data_dir / "giocatori_chiamati.csv"

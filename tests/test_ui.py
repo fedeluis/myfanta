@@ -9,16 +9,24 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pandas as pd
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
     QDialog,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QStyleOptionViewItem,
 )
 
-from myfanta.constants import CSV_COLUMNS, STUDIO_COLUMNS
+from myfanta.constants import (
+    CALLED_COLUMNS,
+    CSV_COLUMNS,
+    ELIMINATED_ROW_BACKGROUND,
+    ELIMINATED_ROW_FOREGROUND,
+    STUDIO_COLUMNS,
+)
 from myfanta.data.studio import read_studio_csv
 from myfanta.paths import ApplicationPaths
 from myfanta.settings import read_config_object
@@ -48,7 +56,8 @@ class MainWindowTests(unittest.TestCase):
             window.auction_button.click()
             self.assertEqual(window.auction_page.composition, {"Portieri": 1})
             self.assertEqual(window.pages.currentWidget(), window.auction_page)
-            self.assertTrue(paths.player_list.exists())
+            self.assertTrue(paths.purchased_players.exists())
+            self.assertTrue(paths.called_players.exists())
             self.assertIn("25", window.auction_page.auction_total_spent_label.text())
             home_button = next(
                 button
@@ -281,7 +290,7 @@ class MainWindowTests(unittest.TestCase):
         for values in [("", "Nome", "Inter"), (1, "...", "Inter"), (1, "Nome", "")]:
             self.assertIsNone(player_url(*values))
 
-    def test_auction_link_tracks_row_after_filter_and_deletion(self) -> None:
+    def test_auction_link_tracks_row_after_filter_and_elimination(self) -> None:
         frame = pd.DataFrame(
             [
                 ["Martinez Jo.", "Inter", 7, 12, 1, 1, 4, "", "5116"],
@@ -296,7 +305,7 @@ class MainWindowTests(unittest.TestCase):
             Path("studio.csv"),
             frame,
             pd.DataFrame(columns=["Ruolo", "Nome", "Spesa"]),
-            Path("roster.csv"),
+            Path("giocatori_acquistati.csv"),
             100,
             lambda _: None,
         )
@@ -309,16 +318,95 @@ class MainWindowTests(unittest.TestCase):
         dialog.search_input.setText("De Bruyne")
         dialog.delete_row(0)
         with patch("myfanta.ui.auction.QDesktopServices.openUrl") as open_url:
-            dialog.table.cellWidget(0, link_column).click()
+            dialog.table.cellWidget(1, link_column).click()
         self.assertEqual(
             open_url.call_args.args[0].toString(),
             "https://www.fantacalcio.it/serie-a/squadre/napoli/de-bruyne/2517",
         )
 
+    def test_auction_eliminate_restore_and_preserve_studio_csv(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            roster_path = directory / "giocatori_acquistati.csv"
+            called_path = directory / "giocatori_chiamati.csv"
+            studio_path = directory / "MyFanta_Portieri_test.csv"
+            frame = pd.DataFrame(
+                [
+                    ["Rossi", "ABC", 7, 12, 1, 2.5, 9, "", 5116],
+                    ["Bianchi", "DEF", 6, 10, 2, 1.5, 5, "", 5117],
+                ],
+                columns=CSV_COLUMNS,
+            )
+            frame.to_csv(studio_path, index=False)
+            original_studio_csv = studio_path.read_text(encoding="utf-8")
+            roster = pd.DataFrame(columns=["Ruolo", "Nome", "Spesa"])
+            called = pd.DataFrame(columns=CALLED_COLUMNS)
+            dialog = AuctionCsvDialog(
+                "Portieri",
+                1,
+                studio_path,
+                frame,
+                roster,
+                roster_path,
+                100,
+                lambda _: None,
+                called=called,
+                called_path=called_path,
+            )
+
+            dialog.delete_row(0)
+            self.assertEqual(dialog.table.rowCount(), 2)
+            self.assertEqual(dialog.table.cellWidget(0, 0).text(), "Ripristina")
+            self.assertTrue(dialog.table.cellWidget(0, 0).isEnabled())
+            self.assertEqual(dialog.table.cellWidget(0, 1).text(), "Eliminato")
+            self.assertFalse(dialog.table.cellWidget(0, 1).isEnabled())
+            name_item = dialog.table.item(0, 2 + CSV_COLUMNS.index("Nome"))
+            self.assertEqual(
+                name_item.background().color(), QColor(ELIMINATED_ROW_BACKGROUND)
+            )
+            self.assertEqual(
+                name_item.foreground().color(), QColor(ELIMINATED_ROW_FOREGROUND)
+            )
+
+            dialog.save_or_close()
+            self.assertEqual(
+                studio_path.read_text(encoding="utf-8"), original_studio_csv
+            )
+            saved_called = pd.read_csv(called_path, keep_default_na=False)
+            self.assertEqual(saved_called["Nome"].tolist(), ["Rossi"])
+
+            # Reopen dialog with saved called list and restore the player
+            reopened = AuctionCsvDialog(
+                "Portieri",
+                1,
+                studio_path,
+                frame,
+                pd.read_csv(roster_path, keep_default_na=False),
+                roster_path,
+                100,
+                lambda _: None,
+                called=saved_called,
+                called_path=called_path,
+            )
+            self.assertEqual(reopened.table.cellWidget(0, 0).text(), "Ripristina")
+            reopened.table.cellWidget(0, 0).click()
+            self.assertEqual(reopened.table.cellWidget(0, 0).text(), "Acquista")
+            self.assertEqual(reopened.table.cellWidget(0, 1).text(), "Elimina")
+            self.assertTrue(reopened.table.cellWidget(0, 1).isEnabled())
+            self.assertNotEqual(
+                reopened.table.item(0, 2 + CSV_COLUMNS.index("Nome"))
+                .background()
+                .color(),
+                QColor(ELIMINATED_ROW_BACKGROUND),
+            )
+            reopened.save_or_close()
+            self.assertTrue(pd.read_csv(called_path, keep_default_na=False).empty)
+
     def test_auction_purchase_save_and_close(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             directory = Path(temp_dir)
-            roster_path = directory / "roster.csv"
+            roster_path = directory / "giocatori_acquistati.csv"
+            called_path = directory / "giocatori_chiamati.csv"
             studio_path = directory / "studio.csv"
             frame = pd.DataFrame(
                 [["Giocatore", "ABC", 7, 12, 1, 2.5, 9, "", 5116]],
@@ -335,20 +423,57 @@ class MainWindowTests(unittest.TestCase):
                 roster_path,
                 100,
                 on_saved,
+                called=pd.DataFrame(columns=CALLED_COLUMNS),
+                called_path=called_path,
             )
             with patch(
                 "myfanta.ui.auction.QInputDialog.getInt", return_value=(12, True)
             ):
                 dialog.confirm_purchase(0)
             self.assertFalse(dialog.table.cellWidget(0, 0).isEnabled())
+            self.assertEqual(dialog.table.cellWidget(0, 0).text(), "Acquistato")
+            self.assertFalse(dialog.table.cellWidget(0, 1).isEnabled())
+            self.assertEqual(dialog.table.cellWidget(0, 1).text(), "")
             dialog.save_or_close()
             self.assertEqual(pd.read_csv(roster_path).loc[0, "Spesa"], 12)
-            self.assertTrue(studio_path.exists())
-            self.assertEqual(pd.read_csv(studio_path).loc[0, "Id"], 5116)
+            self.assertTrue(called_path.exists())
+            self.assertFalse(studio_path.exists())
             on_saved.assert_called_once()
             self.assertEqual(dialog.save_button.text(), "Salva e chiudi")
             dialog.save_or_close()
             self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+
+    def test_auction_open_csv_returns_to_auction_page_after_close(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config = root / "config"
+            config.mkdir()
+            (config / "composizione_squadra.json").write_text(
+                '{"Portieri": 1}', encoding="utf-8"
+            )
+            (config / "fasce.json").write_text('{"1": "uno"}', encoding="utf-8")
+            (config / "regole_lega.json").write_text('{"budget": 25}', encoding="utf-8")
+            data_dir = root / "data"
+            data_dir.mkdir()
+            csv_path = data_dir / "MyFanta_Portieri_test.csv"
+            pd.DataFrame(
+                [["Giocatore", "ABC", 7, 12, 1, 1, 5, "", 5116]], columns=CSV_COLUMNS
+            ).to_csv(csv_path, index=False)
+
+            window = MyFantaWindow(ApplicationPaths(config, data_dir))
+            window.auction_button.click()
+            with (
+                patch(
+                    "myfanta.ui.auction_page.QFileDialog.getOpenFileName",
+                    return_value=(str(csv_path), ""),
+                ) as file_dialog,
+                patch("myfanta.ui.auction_page.AuctionCsvDialog.exec") as exec_dialog,
+            ):
+                window.auction_page.open_auction_csv("Portieri")
+
+            file_dialog.assert_called_once()
+            exec_dialog.assert_called_once()
+            self.assertEqual(window.pages.currentWidget(), window.auction_page)
 
     def test_auction_close_confirms_unsaved_purchase(self) -> None:
         frame = pd.DataFrame(
@@ -514,7 +639,7 @@ class MainWindowTests(unittest.TestCase):
 
 
 class ConfigFilesDialogTests(unittest.TestCase):
-    def test_lists_config_files_as_buttons(self) -> None:
+    def test_lists_config_files_and_reset_auction_button(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             config_dir = Path(temp_dir)
             (config_dir / "uno_due.test.json").write_text("{}", encoding="utf-8")
@@ -524,7 +649,7 @@ class ConfigFilesDialogTests(unittest.TestCase):
             labels = sorted(
                 button.text() for button in dialog.findChildren(QPushButton)
             )
-            self.assertEqual(labels, ["Fasce", "Uno due.test"])
+            self.assertEqual(labels, ["Fasce", "Ripristina asta", "Uno due.test"])
             with patch.object(dialog, "open_editor") as open_editor:
                 next(
                     button
@@ -537,7 +662,44 @@ class ConfigFilesDialogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             dialog = ConfigFilesDialog(Path(temp_dir))
             labels = [button.text() for button in dialog.findChildren(QPushButton)]
-            self.assertEqual(labels, [])
+            self.assertEqual(labels, ["Ripristina asta"])
+
+    def test_reset_auction_deletes_files_after_confirmation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config_dir = root / "config"
+            data_dir = root / "data"
+            config_dir.mkdir()
+            data_dir.mkdir()
+            paths = ApplicationPaths(config_dir, data_dir)
+            paths.purchased_players.write_text("Ruolo,Nome,Spesa\n", encoding="utf-8")
+            paths.called_players.write_text("Ruolo,Nome\n", encoding="utf-8")
+
+            dialog = ConfigFilesDialog(config_dir, paths=paths)
+            reset_button = next(
+                button
+                for button in dialog.findChildren(QPushButton)
+                if button.text() == "Ripristina asta"
+            )
+            with patch(
+                "myfanta.ui.config_editor.QMessageBox.question",
+                return_value=QMessageBox.StandardButton.No,
+            ):
+                reset_button.click()
+            self.assertTrue(paths.purchased_players.exists())
+            self.assertTrue(paths.called_players.exists())
+
+            with (
+                patch(
+                    "myfanta.ui.config_editor.QMessageBox.question",
+                    return_value=QMessageBox.StandardButton.Yes,
+                ),
+                patch("myfanta.ui.config_editor.QMessageBox.information") as info,
+            ):
+                reset_button.click()
+            info.assert_called_once()
+            self.assertFalse(paths.purchased_players.exists())
+            self.assertFalse(paths.called_players.exists())
 
 
 class ConfigFileEditorDialogTests(unittest.TestCase):
