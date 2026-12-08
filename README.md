@@ -48,6 +48,7 @@ In modalità **Studio**, seleziona un CSV di studio già creato per riprendere i
 lavoro, oppure il file Excel delle quotazioni. Nel secondo caso l'app crea accanto
 al file quattro CSV (`MyFanta_<ruolo>_<data_ora>.csv`) e permette di aprirne uno.
 Puoi modificare Fascia e Appunti e scegliere tra **Perc. massima** e **Val. massimo**.
+I nuovi CSV conservano anche l'Id del giocatore, senza mostrarlo nella tabella.
 La percentuale va da 0 a 100, con una cifra decimale inseribile con virgola o punto;
 i crediti sono interi da 0 al budget. Puoi cercare per nome, selezionare più righe
 con Ctrl/Shift e applicare a tutte lo stesso valore.
@@ -58,6 +59,7 @@ arrotondati all'intero più vicino (i mezzi per eccesso), senza superare il budg
 la percentuale calcolata dai crediti è arrotondata a una cifra decimale. Cambiare
 modalità può quindi causare differenze dovute agli arrotondamenti. I CSV creati
 prima dell'aggiunta della colonna crediti non sono compatibili e vanno rigenerati.
+Anche i CSV precedenti privi della colonna Id non sono compatibili e vanno rigenerati.
 Le righe vengono ordinate per Fascia decrescente e, a parità di fascia, per FVM decrescente.
 Nei CSV iniziali il FVM viene proporzionato dal budget di riferimento di 1000 a
 quello impostato in `conf/regole_lega.json`, arrotondando il risultato per eccesso.
@@ -78,6 +80,9 @@ residuo complessivo, aggiornandoli a ogni salvataggio. Gli acquisti sono evidenz
 in verde oliva. Nella finestra principale sono visibili i crediti spesi totali e,
 per ciascun ruolo, la spesa e la percentuale del budget utilizzato. **Salva e chiudi**
 torna alla finestra principale.
+
+Il pulsante ↗ alla colonna **Link** apre la scheda del giocatore su Fantacalcio.it;
+è disabilitato quando mancano i dati necessari per costruire il collegamento.
 
 Le scritture dei singoli file sono atomiche. Il salvataggio dell'asta aggiorna
 però due file distinti: se il secondo salvataggio fallisce, l'app tenta di

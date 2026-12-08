@@ -22,7 +22,7 @@ from myfanta.constants import CSV_COLUMNS, STUDIO_COLUMNS
 from myfanta.data.studio import read_studio_csv
 from myfanta.paths import ApplicationPaths
 from myfanta.settings import read_config_object
-from myfanta.ui.auction import AuctionCsvDialog
+from myfanta.ui.auction import AuctionCsvDialog, player_url
 from myfanta.ui.config_editor import ConfigFileEditorDialog, ConfigFilesDialog
 from myfanta.ui.main_window import MyFantaWindow
 
@@ -80,7 +80,7 @@ class MainWindowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "studio.CSV"
             pd.DataFrame(
-                [["Giocatore", "ABC", 7, 12, 1, 1, 5, "precedente"]],
+                [["Giocatore", "ABC", 7, 12, 1, 1, 5, "precedente", 5116]],
                 columns=CSV_COLUMNS,
             ).to_csv(path, index=False)
             window = MyFantaWindow()
@@ -122,7 +122,7 @@ class MainWindowTests(unittest.TestCase):
                 workbook = Path(temp_dir) / f"quotazioni{extension}"
                 csv_path = Path(temp_dir) / "MyFanta_Portieri_test.csv"
                 pd.DataFrame(
-                    [["Giocatore", "ABC", 7, 12, 1, 1, 5, ""]],
+                    [["Giocatore", "ABC", 7, 12, 1, 1, 5, "", 5116]],
                     columns=CSV_COLUMNS,
                 ).to_csv(csv_path, index=False)
                 window = MyFantaWindow()
@@ -183,7 +183,7 @@ class MainWindowTests(unittest.TestCase):
     def test_studio_limit_controls_and_bulk_apply(self) -> None:
         window = MyFantaWindow()
         frame = pd.DataFrame(
-            [["Giocatore", "ABC", 7, 12, 1, 1, 4, ""]], columns=CSV_COLUMNS
+            [["Giocatore", "ABC", 7, 12, 1, 1, 4, "", 5116]], columns=CSV_COLUMNS
         )
         window.studio_page.show_studio_csv(Path("studio.csv"), frame, budget=350)
         window.studio_page.table.selectRow(0)
@@ -218,7 +218,7 @@ class MainWindowTests(unittest.TestCase):
     def test_cell_editors_validate_both_modes(self) -> None:
         window = MyFantaWindow()
         frame = pd.DataFrame(
-            [["Giocatore", "ABC", 7, 12, 1, 1, 4, ""]], columns=CSV_COLUMNS
+            [["Giocatore", "ABC", 7, 12, 1, 1, 4, "", 5116]], columns=CSV_COLUMNS
         )
         window.studio_page.show_studio_csv(Path("studio.csv"), frame, budget=350)
         index = window.studio_page.table_model.index(0, STUDIO_COLUMNS.index("Massimo"))
@@ -246,7 +246,7 @@ class MainWindowTests(unittest.TestCase):
 
     def test_auction_displays_saved_credits_not_recomputed(self) -> None:
         frame = pd.DataFrame(
-            [["Giocatore", "ABC", 7, 12, 1, 2.5, 9, ""]], columns=CSV_COLUMNS
+            [["Giocatore", "ABC", 7, 12, 1, 2.5, 9, "", 5116]], columns=CSV_COLUMNS
         )
         roster = pd.DataFrame(columns=["Ruolo", "Nome", "Spesa"])
         dialog = AuctionCsvDialog(
@@ -266,13 +266,62 @@ class MainWindowTests(unittest.TestCase):
             dialog.table.horizontalHeaderItem(credit_column).text(), "Val. massimo"
         )
 
+    def test_player_urls(self) -> None:
+        base = "https://www.fantacalcio.it/serie-a/squadre/"
+        cases = [
+            (5116, "Martinez Jo.", "Inter", "inter/martinez-jo/5116"),
+            (2170, "Milinkovic-Savic V.", "Napoli", "napoli/milinkovic-savic-v/2170"),
+            (2517, "De Bruyne", "Napoli", "napoli/de-bruyne/2517"),
+            (5792, "Ederson D.S.", "Atalanta", "atalanta/ederson-d-s/5792"),
+            ("001", " A... B.! ", "Inter", "inter/a-b/001"),
+        ]
+        for player_id, name, team, suffix in cases:
+            with self.subTest(name=name):
+                self.assertEqual(player_url(player_id, name, team), base + suffix)
+        for values in [("", "Nome", "Inter"), (1, "...", "Inter"), (1, "Nome", "")]:
+            self.assertIsNone(player_url(*values))
+
+    def test_auction_link_tracks_row_after_filter_and_deletion(self) -> None:
+        frame = pd.DataFrame(
+            [
+                ["Martinez Jo.", "Inter", 7, 12, 1, 1, 4, "", "5116"],
+                ["De Bruyne", "Napoli", 7, 12, 1, 1, 4, "", "2517"],
+                ["Altro", "Napoli", 7, 12, 1, 1, 4, "", ""],
+            ],
+            columns=CSV_COLUMNS,
+        )
+        dialog = AuctionCsvDialog(
+            "Portieri",
+            3,
+            Path("studio.csv"),
+            frame,
+            pd.DataFrame(columns=["Ruolo", "Nome", "Spesa"]),
+            Path("roster.csv"),
+            100,
+            lambda _: None,
+        )
+        link_column = 2 + CSV_COLUMNS.index("Appunti")
+        self.assertEqual(
+            dialog.table.horizontalHeaderItem(link_column + 1).text(), "Appunti"
+        )
+        self.assertTrue(dialog.table.isColumnHidden(3 + CSV_COLUMNS.index("Id")))
+        self.assertFalse(dialog.table.cellWidget(2, link_column).isEnabled())
+        dialog.search_input.setText("De Bruyne")
+        dialog.delete_row(0)
+        with patch("myfanta.ui.auction.QDesktopServices.openUrl") as open_url:
+            dialog.table.cellWidget(0, link_column).click()
+        self.assertEqual(
+            open_url.call_args.args[0].toString(),
+            "https://www.fantacalcio.it/serie-a/squadre/napoli/de-bruyne/2517",
+        )
+
     def test_auction_purchase_save_and_close(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             directory = Path(temp_dir)
             roster_path = directory / "roster.csv"
             studio_path = directory / "studio.csv"
             frame = pd.DataFrame(
-                [["Giocatore", "ABC", 7, 12, 1, 2.5, 9, ""]],
+                [["Giocatore", "ABC", 7, 12, 1, 2.5, 9, "", 5116]],
                 columns=CSV_COLUMNS,
             )
             roster = pd.DataFrame(columns=["Ruolo", "Nome", "Spesa"])
@@ -295,6 +344,7 @@ class MainWindowTests(unittest.TestCase):
             dialog.save_or_close()
             self.assertEqual(pd.read_csv(roster_path).loc[0, "Spesa"], 12)
             self.assertTrue(studio_path.exists())
+            self.assertEqual(pd.read_csv(studio_path).loc[0, "Id"], 5116)
             on_saved.assert_called_once()
             self.assertEqual(dialog.save_button.text(), "Salva e chiudi")
             dialog.save_or_close()
@@ -302,7 +352,7 @@ class MainWindowTests(unittest.TestCase):
 
     def test_auction_close_confirms_unsaved_purchase(self) -> None:
         frame = pd.DataFrame(
-            [["Giocatore", "ABC", 7, 12, 1, 2.5, 9, ""]],
+            [["Giocatore", "ABC", 7, 12, 1, 2.5, 9, "", 5116]],
             columns=CSV_COLUMNS,
         )
         roster = pd.DataFrame(columns=["Ruolo", "Nome", "Spesa"])
@@ -336,7 +386,7 @@ class MainWindowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "MyFanta_Portieri_test.csv"
             frame = pd.DataFrame(
-                [["Giocatore", "ABC", 7, 12, 1, 2.5, 9, ""]], columns=CSV_COLUMNS
+                [["Giocatore", "ABC", 7, 12, 1, 2.5, 9, "", 5116]], columns=CSV_COLUMNS
             )
             window = MyFantaWindow()
             window.studio_page.show_studio_csv(path, frame, budget=350)
@@ -366,7 +416,7 @@ class MainWindowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "studio.csv"
             frame = pd.DataFrame(
-                [["Giocatore", "ABC", 7, 12, 1, 1, 4, ""]], columns=CSV_COLUMNS
+                [["Giocatore", "ABC", 7, 12, 1, 1, 4, "", 5116]], columns=CSV_COLUMNS
             )
             window = MyFantaWindow()
             window.studio_page.show_studio_csv(path, frame, budget=350)
@@ -388,7 +438,7 @@ class MainWindowTests(unittest.TestCase):
             first = directory / "MyFanta_Primo.csv"
             second = directory / "MyFanta_Secondo.csv"
             frame = pd.DataFrame(
-                [["Giocatore", "ABC", 7, 12, 1, 1, 4, ""]], columns=CSV_COLUMNS
+                [["Giocatore", "ABC", 7, 12, 1, 1, 4, "", 5116]], columns=CSV_COLUMNS
             )
             frame.to_csv(second, index=False)
             window = MyFantaWindow()
@@ -418,7 +468,7 @@ class MainWindowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "studio.csv"
             frame = pd.DataFrame(
-                [["Giocatore", "ABC", 7, 12, 1, 1, 4, ""]], columns=CSV_COLUMNS
+                [["Giocatore", "ABC", 7, 12, 1, 1, 4, "", 5116]], columns=CSV_COLUMNS
             )
             window = MyFantaWindow()
             window.studio_page.show_studio_csv(path, frame, budget=350)
@@ -450,7 +500,7 @@ class MainWindowTests(unittest.TestCase):
     def test_bulk_input_clears_after_unsuccessful_apply(self) -> None:
         window = MyFantaWindow()
         frame = pd.DataFrame(
-            [["Giocatore", "ABC", 7, 12, 1, 1, 4, ""]], columns=CSV_COLUMNS
+            [["Giocatore", "ABC", 7, 12, 1, 1, 4, "", 5116]], columns=CSV_COLUMNS
         )
         window.studio_page.show_studio_csv(Path("studio.csv"), frame, budget=350)
         QTest.keyClicks(window.studio_page.bulk_massimo_input, "2,5")

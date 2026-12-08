@@ -1,11 +1,13 @@
 """Auction dialog: buy or delete players from a studio CSV."""
 
+import re
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import quote
 
 import pandas as pd
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QCloseEvent, QColor
+from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtGui import QCloseEvent, QColor, QDesktopServices
 from PyQt6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -29,6 +31,21 @@ from ..constants import (
 from ..data.auction import AuctionSaveError, AuctionSession
 from ..formatting import format_credits
 from ..settings import FasciaScale, read_fascia_scale
+
+
+def player_url(player_id: object, name: object, team: object) -> str | None:
+    if any(
+        pd.isna(value) or not str(value).strip() for value in (player_id, name, team)
+    ):
+        return None
+    name_slug = re.sub(r"[\W\d_]+", "-", str(name).lower()).strip("-")
+    if not name_slug:
+        return None
+    return (
+        "https://www.fantacalcio.it/serie-a/squadre/"
+        f"{quote(str(team).strip().lower(), safe='')}/{quote(name_slug, safe='-')}/"
+        f"{quote(str(player_id).strip(), safe='')}"
+    )
 
 
 class AuctionCsvDialog(QDialog):
@@ -85,16 +102,20 @@ class AuctionCsvDialog(QDialog):
         layout.addLayout(search_layout)
 
         self.table = QTableWidget()
-        self.table.setColumnCount(2 + len(CSV_COLUMNS))
-        self.table.setHorizontalHeaderLabels(["Acquisto", "Elimina", *CSV_COLUMNS])
+        self._link_column = 2 + CSV_COLUMNS.index("Appunti")
+        labels = ["Acquisto", "Elimina", *CSV_COLUMNS]
+        labels.insert(self._link_column, "Link")
+        self.table.setColumnCount(len(labels))
+        self.table.setHorizontalHeaderLabels(labels)
         self.table.setColumnHidden(2 + CSV_COLUMNS.index("Massimo"), True)
+        self.table.setColumnHidden(3 + CSV_COLUMNS.index("Id"), True)
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(False)
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(
-            2 + CSV_COLUMNS.index("Appunti"), QHeaderView.ResizeMode.Stretch
+            3 + CSV_COLUMNS.index("Appunti"), QHeaderView.ResizeMode.Stretch
         )
         header_item = self.table.horizontalHeaderItem(
             2 + CSV_COLUMNS.index("Massimo_crediti")
@@ -190,7 +211,25 @@ class AuctionCsvDialog(QDialog):
             self._connect_row_action(delete_button, self.delete_row, row_id)
             self.table.setCellWidget(table_row, 1, delete_button)
 
+            url = player_url(row["Id"], row["Nome"], row["Squadra"])
+            link_button = QPushButton("↗")
+            link_button.setToolTip(
+                "Apri la scheda su Fantacalcio.it"
+                if url
+                else "Dati per il link mancanti"
+            )
+            link_button.setEnabled(url is not None)
+            if url is not None:
+                link_button.clicked.connect(
+                    lambda checked=False, target=url: QDesktopServices.openUrl(
+                        QUrl(target)
+                    )
+                )
+            self.table.setCellWidget(table_row, self._link_column, link_button)
+
             for column_index, column in enumerate(CSV_COLUMNS, start=2):
+                if column_index >= self._link_column:
+                    column_index += 1
                 item = QTableWidgetItem(self._display_value(column, row[column]))
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 if acquired:

@@ -5,7 +5,7 @@ from pathlib import Path
 POSITION_SHEETS = ("Portieri", "Difensori", "Centrocampisti", "Attaccanti")
 PLAYER_COLUMNS = ("Nome", "Squadra", "Qt.A", "FVM")
 STUDIO_COLUMNS = (*PLAYER_COLUMNS, "Fascia", "Massimo", "Appunti")
-CSV_COLUMNS = (*PLAYER_COLUMNS, "Fascia", "Massimo", "Massimo_crediti", "Appunti")
+CSV_COLUMNS = (*PLAYER_COLUMNS, "Fascia", "Massimo", "Massimo_crediti", "Appunti", "Id")
 ROSTER_COLUMNS = ("Ruolo", "Nome", "Spesa")
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent

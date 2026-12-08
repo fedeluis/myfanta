@@ -47,6 +47,7 @@ def make_studio_frame() -> pd.DataFrame:
     return pd.DataFrame(
         {
             "Nome": ["Giocatore", "Altro"],
+            "Id": ["5116", "2170"],
             "Squadra": ["ABC", "DEF"],
             "Qt.A": [7, 8],
             "FVM": [12, 10],
@@ -72,6 +73,7 @@ class StudioDataTests(unittest.TestCase):
                     pd.DataFrame(
                         [
                             {
+                                "Id": 5116,
                                 "Nome": "Giocatore",
                                 "Squadra": "ABC",
                                 "Qt.A": 7,
@@ -93,6 +95,7 @@ class StudioDataTests(unittest.TestCase):
                 frame = read_studio_csv(csv_path, FASCIA_SCALE)
                 self.assertEqual(list(frame.columns), list(CSV_COLUMNS))
                 self.assertEqual(frame.loc[0, "Nome"], "Giocatore")
+                self.assertEqual(frame.loc[0, "Id"], "5116")
                 self.assertEqual(frame.loc[0, "Squadra"], "ABC")
                 self.assertEqual(frame.loc[0, "Qt.A"], 7)
                 self.assertEqual(int(frame.loc[0, "FVM"]), expected_fvm)
@@ -117,6 +120,7 @@ class StudioDataTests(unittest.TestCase):
             path = Path(temp_dir) / "studio.csv"
             saved = save_studio_csv(path, frame, 500, credit_mode=False)
             self.assertEqual(saved["Nome"].tolist(), ["Altro", "Giocatore"])
+            self.assertEqual(saved["Id"].tolist(), ["2170", "5116"])
             self.assertEqual(saved["Massimo_crediti"].tolist(), [5, 5])
             self.assertEqual(frame["Massimo_crediti"].tolist(), [1, 1])
             self.assertEqual(
@@ -133,7 +137,7 @@ class StudioDataTests(unittest.TestCase):
                         writer, sheet_name=sheet, header=False, index=False
                     )
                     pd.DataFrame(
-                        [{"Nome": "A", "Squadra": "B", "Qt.A": 1, "FVM": 2}]
+                        [{"Id": 1, "Nome": "A", "Squadra": "B", "Qt.A": 1, "FVM": 2}]
                     ).to_excel(writer, sheet_name=sheet, startrow=1, index=False)
             from myfanta.data.storage import write_dataframe_csv
 
@@ -157,6 +161,11 @@ class StudioDataTests(unittest.TestCase):
 
     def test_table_model_edits_fascia_massimo_appunti(self) -> None:
         model = StudioTableModel(make_studio_frame(), FASCIA_SCALE)
+        headers = [
+            model.headerData(column, Qt.Orientation.Horizontal)
+            for column in range(model.columnCount())
+        ]
+        self.assertNotIn("Id", headers)
         fascia_index = model.index(0, 4)
         massimo_index = model.index(0, 5)
         appunti_index = model.index(0, 6)
@@ -237,12 +246,31 @@ class StudioDataTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             csv_path = Path(temp_dir) / "MyFanta_Portieri_legacy.csv"
             pd.DataFrame(
-                [["Giocatore", "ABC", 7, 12.5, 1, 1, ""]],
+                [["Giocatore", "ABC", 7, 12.5, 1, 1, "", 5116]],
                 columns=legacy_columns,
             ).to_csv(csv_path, index=False)
 
             with self.assertRaisesRegex(ValueError, "Massimo_crediti"):
                 read_studio_csv(csv_path, FASCIA_SCALE)
+
+    def test_legacy_csv_without_id_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "legacy.csv"
+            make_studio_frame().drop(columns="Id").to_csv(path, index=False)
+            with self.assertRaisesRegex(ValueError, "Id"):
+                read_studio_csv(path, FASCIA_SCALE)
+
+    def test_excel_without_id_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "quotazioni.xlsx"
+            with pd.ExcelWriter(path, engine="openpyxl") as writer:
+                for sheet in POSITION_SHEETS:
+                    pd.DataFrame(
+                        [{"Nome": "A", "Squadra": "B", "Qt.A": 1, "FVM": 2}]
+                    ).to_excel(writer, sheet_name=sheet, startrow=1, index=False)
+            with self.assertRaisesRegex(ValueError, "Id"):
+                create_studio_csvs(path, FASCIA_SCALE)
+            self.assertEqual(list(Path(temp_dir).glob("MyFanta_*.csv")), [])
 
     def test_csv_import_rejects_invalid_fascia(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -250,7 +278,7 @@ class StudioDataTests(unittest.TestCase):
             for invalid_value in (13, 0, 1.5, "non valida"):
                 with self.subTest(fascia=invalid_value):
                     pd.DataFrame(
-                        [["Giocatore", "ABC", 7, 12.5, invalid_value, 1, 1, ""]],
+                        [["Giocatore", "ABC", 7, 12.5, invalid_value, 1, 1, "", 5116]],
                         columns=CSV_COLUMNS,
                     ).to_csv(csv_path, index=False)
 
@@ -263,7 +291,7 @@ class StudioDataTests(unittest.TestCase):
             for invalid_value in (-0.01, 101):
                 with self.subTest(massimo=invalid_value):
                     pd.DataFrame(
-                        [["Giocatore", "ABC", 7, 12.5, 1, invalid_value, 1, ""]],
+                        [["Giocatore", "ABC", 7, 12.5, 1, invalid_value, 1, "", 5116]],
                         columns=CSV_COLUMNS,
                     ).to_csv(csv_path, index=False)
 
@@ -275,8 +303,8 @@ class StudioDataTests(unittest.TestCase):
             csv_path = Path(temp_dir) / "studio.csv"
             pd.DataFrame(
                 [
-                    ["Giocatore", "ABC", 7, 12, 1, 0, 0, ""],
-                    ["Altro", "DEF", 8, 10, 1, 0.5, 2, ""],
+                    ["Giocatore", "ABC", 7, 12, 1, 0, 0, "", 1],
+                    ["Altro", "DEF", 8, 10, 1, 0.5, 2, "", 2],
                 ],
                 columns=CSV_COLUMNS,
             ).to_csv(csv_path, index=False)

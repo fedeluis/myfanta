@@ -103,16 +103,18 @@ def create_studio_csvs(
             )
 
         for sheet in POSITION_SHEETS:
-            source = workbook.parse(sheet_name=sheet, header=1)
+            source = workbook.parse(sheet_name=sheet, header=1, dtype={"Id": "string"})
             missing_columns = [
-                column for column in PLAYER_COLUMNS if column not in source.columns
+                column
+                for column in (*PLAYER_COLUMNS, "Id")
+                if column not in source.columns
             ]
             if missing_columns:
                 raise ValueError(
                     f"Nel foglio {sheet} mancano le colonne: {', '.join(missing_columns)}."
                 )
 
-            frame = source.loc[:, PLAYER_COLUMNS].copy()
+            frame = source.loc[:, [*PLAYER_COLUMNS, "Id"]].copy()
             try:
                 frame["FVM"] = _scale_fvm_for_budget(frame["FVM"], budget)
             except ValueError as error:
@@ -169,16 +171,14 @@ def read_studio_csv(
     if fascia_scale is None:
         fascia_scale = read_fascia_scale()
 
-    frame = pd.read_csv(csv_path, keep_default_na=False)
+    frame = pd.read_csv(csv_path, keep_default_na=False, dtype={"Id": str})
     missing_columns = [column for column in CSV_COLUMNS if column not in frame.columns]
     if missing_columns:
         raise ValueError(
             f"Nel file CSV mancano le colonne: {', '.join(missing_columns)}."
         )
 
-    frame = frame.loc[
-        :, [column for column in CSV_COLUMNS if column in frame.columns]
-    ].copy()
+    frame = frame.loc[:, CSV_COLUMNS].copy()
     try:
         numeric_values = pd.to_numeric(frame["Fascia"], errors="raise")
         fascia_values = numeric_values.astype("int64")

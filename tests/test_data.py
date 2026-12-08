@@ -133,9 +133,9 @@ class AuctionSessionTests(unittest.TestCase):
     def make_session(self) -> AuctionSession:
         frame = pd.DataFrame(
             [
-                ["Rossi", "ABC", 1, 2, 1, 1, 5, ""],
-                [" Bianchi ", "ABC", 1, 2, 1, 1, 5, ""],
-                ["bianchi", "DEF", 1, 2, 1, 1, 5, ""],
+                ["Rossi", "ABC", 1, 2, 1, 1, 5, "", 1],
+                [" Bianchi ", "ABC", 1, 2, 1, 1, 5, "", 2],
+                ["bianchi", "DEF", 1, 2, 1, 1, 5, "", 3],
             ],
             columns=CSV_COLUMNS,
         )
