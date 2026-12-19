@@ -154,12 +154,12 @@ class AuctionSession:
         key = self._player_key(self.role, name)
         if row_id in self.pending_eliminations:
             del self.pending_eliminations[row_id]
-        elif key in self._saved_called_keys():
-            self.pending_restorations.add(key)
         else:
             for pending_id in list(self.pending_eliminations):
                 if self._player_key(self.role, self.row_name(pending_id)) == key:
                     del self.pending_eliminations[pending_id]
+            if key in self._saved_called_keys():
+                self.pending_restorations.add(key)
         return True
 
     def save(

@@ -275,9 +275,17 @@ class AuctionSessionTests(unittest.TestCase):
         session.eliminate(3)
         session.eliminate(2)
         with tempfile.TemporaryDirectory() as temp_dir:
-            session.save(Path(temp_dir) / "roster.csv", Path(temp_dir) / "called.csv")
-        self.assertEqual(session.roster["Nome"].tolist(), ["Due", "Uno"])
-        self.assertEqual(session.called["Nome"].tolist(), ["Quattro", "Tre"])
+            roster_path = Path(temp_dir) / "roster.csv"
+            called_path = Path(temp_dir) / "called.csv"
+            session.save(roster_path, called_path)
+            self.assertEqual(
+                read_player_list(roster_path, {"Portieri"})["Nome"].tolist(),
+                ["Due", "Uno"],
+            )
+            self.assertEqual(
+                read_called_players(called_path, {"Portieri"})["Nome"].tolist(),
+                ["Quattro", "Tre"],
+            )
 
     def test_calling_restored_player_moves_it_to_most_recent(self) -> None:
         called = pd.DataFrame(
@@ -290,6 +298,41 @@ class AuctionSessionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             session.save(Path(temp_dir) / "roster.csv", Path(temp_dir) / "called.csv")
         self.assertEqual(session.called["Nome"].tolist(), ["Verdi", "Bianchi"])
+
+    def test_restore_duplicate_after_recalling_saved_player(self) -> None:
+        called = pd.DataFrame([["Portieri", "Bianchi"]], columns=CALLED_COLUMNS)
+        session = self.make_session(called=called)
+        self.assertTrue(session.restore(1))
+        self.assertTrue(session.eliminate(1))
+        self.assertTrue(session.restore(2))
+        self.assertFalse(session.is_eliminated("Bianchi"))
+        self.assertTrue(session.purchase(2, 7))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            roster_path = Path(temp_dir) / "roster.csv"
+            called_path = Path(temp_dir) / "called.csv"
+            session.save(roster_path, called_path)
+            self.assertTrue(read_called_players(called_path, {"Portieri"}).empty)
+            roster = read_player_list(roster_path, {"Portieri"})
+            self.assertEqual(roster["Nome"].tolist(), ["ROSSI", "bianchi"])
+            self.assertEqual(roster["Spesa"].tolist(), [10, 7])
+
+    def test_purchase_rejects_non_positive_and_non_integer_prices(self) -> None:
+        session = self.make_session()
+        for price in (0, -1, 1.5, True, "5"):
+            with self.subTest(price=price):
+                self.assertFalse(session.purchase(1, price))
+                self.assertFalse(session.has_unsaved_changes)
+        self.assertTrue(session.purchase(1, 1))
+
+    def test_first_write_failure_does_not_write_called_list(self) -> None:
+        session = self.make_session()
+        self.assertTrue(session.purchase(1, 3))
+        writer = Mock(side_effect=OSError("disco pieno"))
+        with self.assertRaisesRegex(AuctionSaveError, "giocatori acquistati"):
+            session.save(Path("roster.csv"), Path("called.csv"), writer)
+        self.assertEqual(writer.call_count, 1)
+        self.assertTrue(session.has_unsaved_changes)
+        self.assertFalse(session.saved_once)
 
 
 class FormatCreditsTests(unittest.TestCase):

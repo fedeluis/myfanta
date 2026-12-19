@@ -1,8 +1,10 @@
-import math
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pandas as pd
 from PyQt6.QtCore import Qt
@@ -17,7 +19,7 @@ from myfanta.data.studio import (
     save_studio_csv,
     sort_studio_frame,
 )
-from myfanta.settings import FasciaScale, read_league_budget
+from myfanta.settings import FasciaScale
 from myfanta.ui.models import StudioTableModel
 
 FASCIA_SCALE = FasciaScale(
@@ -83,9 +85,8 @@ class StudioDataTests(unittest.TestCase):
                         ]
                     ).to_excel(writer, sheet_name=sheet, startrow=1, index=False)
 
-            csv_paths = create_studio_csvs(workbook_path, FASCIA_SCALE)
+            csv_paths = create_studio_csvs(workbook_path, FASCIA_SCALE, 350)
 
-            expected_fvm = math.ceil(12.5 * read_league_budget() / 1000)
             self.assertEqual(len(csv_paths), 4)
             for sheet, csv_path in zip(POSITION_SHEETS, csv_paths):
                 self.assertRegex(
@@ -98,13 +99,13 @@ class StudioDataTests(unittest.TestCase):
                 self.assertEqual(frame.loc[0, "Id"], "5116")
                 self.assertEqual(frame.loc[0, "Squadra"], "ABC")
                 self.assertEqual(frame.loc[0, "Qt.A"], 7)
-                self.assertEqual(int(frame.loc[0, "FVM"]), expected_fvm)
+                self.assertEqual(int(frame.loc[0, "FVM"]), 5)
                 self.assertEqual(int(frame.loc[0, "Fascia"]), 1)
                 self.assertEqual(frame.loc[0, "Appunti"], "")
                 self.assertEqual(frame.loc[0, "Massimo"], 1)
                 self.assertEqual(
                     frame.loc[0, "Massimo_crediti"],
-                    credits_from_percent(1, read_league_budget()),
+                    4,
                 )
 
     def test_limit_conversions_round_half_up(self) -> None:
@@ -154,7 +155,7 @@ class StudioDataTests(unittest.TestCase):
                 "myfanta.data.studio.write_dataframe_csv", side_effect=fail_second
             ):
                 with self.assertRaisesRegex(OSError, "File già creati") as error:
-                    create_studio_csvs(workbook_path, FASCIA_SCALE)
+                    create_studio_csvs(workbook_path, FASCIA_SCALE, 350)
             created = list(Path(temp_dir).glob("MyFanta_*.csv"))
             self.assertEqual(len(created), 1)
             self.assertIn(str(created[0]), str(error.exception))
@@ -269,7 +270,7 @@ class StudioDataTests(unittest.TestCase):
                         [{"Nome": "A", "Squadra": "B", "Qt.A": 1, "FVM": 2}]
                     ).to_excel(writer, sheet_name=sheet, startrow=1, index=False)
             with self.assertRaisesRegex(ValueError, "Id"):
-                create_studio_csvs(path, FASCIA_SCALE)
+                create_studio_csvs(path, FASCIA_SCALE, 350)
             self.assertEqual(list(Path(temp_dir).glob("MyFanta_*.csv")), [])
 
     def test_csv_import_rejects_invalid_fascia(self) -> None:
