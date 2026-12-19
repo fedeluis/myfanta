@@ -133,3 +133,17 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests
 Il controllo dei tipi è introdotto gradualmente e per ora copre soltanto
 `fileio.py`, `formatting.py` e `paths.py`. Per formattare il codice usa
 `python -m ruff format .`.
+
+### CI su GitHub
+
+Il workflow `.github/workflows/ci.yml` esegue questi controlli su Linux con
+Python 3.14 per ogni pull request verso `main`, incluse quelle da `devel`.
+Un controllo fallito viene segnalato nella pull request, che rimane aperta.
+
+Per impedire il merge quando la CI fallisce o non è ancora terminata, nelle
+impostazioni del repository configura una regola di protezione o un ruleset per
+`main` e rendi obbligatorio il controllo **CI - test e qualità**. Il controllo
+deve essere stato eseguito almeno una volta prima di poterlo selezionare. Per
+applicare la regola anche agli amministratori, disabilita il bypass. Un controllo
+riuscito non effettua automaticamente il merge: restano valide le altre eventuali
+regole del repository.
