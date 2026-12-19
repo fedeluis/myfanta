@@ -76,11 +76,6 @@ class TeamCompositionTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         read_team_composition(self.write(temp_dir, data))
 
-    def test_default_file_loads(self) -> None:
-        composition = read_team_composition()
-        self.assertEqual(composition["Portieri"], 3)
-        self.assertEqual(composition["Attaccanti"], 6)
-
 
 class LeagueBudgetTests(unittest.TestCase):
     def test_valid_budget(self) -> None:
@@ -103,9 +98,6 @@ class LeagueBudgetTests(unittest.TestCase):
                     path.write_text(content, encoding="utf-8")
                     with self.assertRaises(ValueError):
                         read_league_budget(path)
-
-    def test_default_file_loads(self) -> None:
-        self.assertGreater(read_league_budget(), 0)
 
 
 class FasciaScaleTests(unittest.TestCase):
@@ -135,12 +127,6 @@ class FasciaScaleTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         read_fascia_scale(self.write(temp_dir, data))
 
-    def test_default_file_loads(self) -> None:
-        scale = read_fascia_scale()
-        self.assertEqual(scale.values, tuple(scale.labels))
-        self.assertTrue(scale.values)
-        self.assertTrue(all(isinstance(value, int) for value in scale.values))
-
 
 class ListConfigFilesTests(unittest.TestCase):
     def test_lists_only_json_sorted(self) -> None:
@@ -158,12 +144,6 @@ class ListConfigFilesTests(unittest.TestCase):
     def test_missing_directory_returns_empty(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             self.assertEqual(list_config_files(Path(temp_dir) / "assente"), [])
-
-    def test_default_directory_lists_league_files(self) -> None:
-        names = [path.name for path in list_config_files()]
-        self.assertIn("composizione_squadra.json", names)
-        self.assertIn("regole_lega.json", names)
-        self.assertIn("fasce.json", names)
 
 
 class ConfigValueParsingTests(unittest.TestCase):

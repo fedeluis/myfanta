@@ -1,11 +1,13 @@
 """Auction dialog: buy or delete players from a studio CSV."""
 
+import re
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import quote
 
 import pandas as pd
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QCloseEvent, QColor
+from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtGui import QCloseEvent, QColor, QDesktopServices
 from PyQt6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -23,12 +25,29 @@ from PyQt6.QtWidgets import (
 
 from ..constants import (
     CSV_COLUMNS,
+    ELIMINATED_ROW_BACKGROUND,
+    ELIMINATED_ROW_FOREGROUND,
     PURCHASED_ROW_BACKGROUND,
     PURCHASED_ROW_FOREGROUND,
 )
 from ..data.auction import AuctionSaveError, AuctionSession
 from ..formatting import format_credits
 from ..settings import FasciaScale, read_fascia_scale
+
+
+def player_url(player_id: object, name: object, team: object) -> str | None:
+    if any(
+        pd.isna(value) or not str(value).strip() for value in (player_id, name, team)
+    ):
+        return None
+    name_slug = re.sub(r"[\W\d_]+", "-", str(name).lower()).strip("-")
+    if not name_slug:
+        return None
+    return (
+        "https://www.fantacalcio.it/serie-a/squadre/"
+        f"{quote(str(team).strip().lower(), safe='')}/{quote(name_slug, safe='-')}/"
+        f"{quote(str(player_id).strip(), safe='')}"
+    )
 
 
 class AuctionCsvDialog(QDialog):
@@ -44,18 +63,25 @@ class AuctionCsvDialog(QDialog):
         on_saved: Callable[[pd.DataFrame], None],
         fascia_scale: FasciaScale | None = None,
         parent: QWidget | None = None,
+        called: pd.DataFrame | None = None,
+        called_path: Path | None = None,
     ) -> None:
         super().__init__(parent)
         self._role = role
         self._max_slots = max_slots
         self._csv_path = csv_path
         self._roster_path = roster_path
+        self._called_path = (
+            called_path
+            if called_path is not None
+            else roster_path.with_name("giocatori_chiamati.csv")
+        )
         self._budget = budget
         self._on_saved = on_saved
         self._fascia_scale = (
             fascia_scale if fascia_scale is not None else read_fascia_scale()
         )
-        self._session = AuctionSession(role, max_slots, frame, roster)
+        self._session = AuctionSession(role, max_slots, frame, roster, called)
 
         self.setWindowTitle(f"Asta {role} - {csv_path.name}")
         self.resize(1250, 760)
@@ -85,16 +111,20 @@ class AuctionCsvDialog(QDialog):
         layout.addLayout(search_layout)
 
         self.table = QTableWidget()
-        self.table.setColumnCount(2 + len(CSV_COLUMNS))
-        self.table.setHorizontalHeaderLabels(["Acquisto", "Elimina", *CSV_COLUMNS])
+        self._link_column = 2 + CSV_COLUMNS.index("Appunti")
+        labels = ["Acquisto", "Elimina", *CSV_COLUMNS]
+        labels.insert(self._link_column, "Link")
+        self.table.setColumnCount(len(labels))
+        self.table.setHorizontalHeaderLabels(labels)
         self.table.setColumnHidden(2 + CSV_COLUMNS.index("Massimo"), True)
+        self.table.setColumnHidden(3 + CSV_COLUMNS.index("Id"), True)
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(False)
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(
-            2 + CSV_COLUMNS.index("Appunti"), QHeaderView.ResizeMode.Stretch
+            3 + CSV_COLUMNS.index("Appunti"), QHeaderView.ResizeMode.Stretch
         )
         header_item = self.table.horizontalHeaderItem(
             2 + CSV_COLUMNS.index("Massimo_crediti")
@@ -146,56 +176,124 @@ class AuctionCsvDialog(QDialog):
             return self._fascia_scale.labels[int(value)]
         return str(value)
 
+    @staticmethod
+    def _status_button_stylesheet(background: str, foreground: str) -> str:
+        return (
+            "QPushButton { "
+            f"background-color: {background}; "
+            f"color: {foreground}; "
+            "} "
+            "QPushButton:disabled { "
+            f"background-color: {background}; "
+            f"color: {foreground}; "
+            "}"
+        )
+
+    def _update_save_button_label(self) -> None:
+        if self._session.has_unsaved_changes or not self._session.saved_once:
+            self.save_button.setText("Salva")
+        else:
+            self.save_button.setText("Salva e chiudi")
+
     def _render_table(self) -> None:
         self.table.setRowCount(0)
         acquired_count = self._session.acquired_count
         has_capacity = acquired_count < self._max_slots
         self._update_summary(acquired_count)
         acquired_keys = self._session.acquired_keys()
+        eliminated_keys = self._session.eliminated_keys()
 
         for position, row_id in enumerate(self._session.row_ids):
             row = self._session.frame.iloc[position]
             name = str(row["Nome"]).strip()
             acquired = bool(name) and self._session.is_acquired(name, acquired_keys)
+            eliminated = (
+                not acquired
+                and bool(name)
+                and self._session.is_eliminated(name, eliminated_keys)
+            )
             table_row = self.table.rowCount()
             self.table.insertRow(table_row)
 
             if acquired:
-                button_label = "Acquistato"
-            elif has_capacity:
-                button_label = "Acquista"
-            else:
-                button_label = "Posti pieni"
-            buy_button = QPushButton(button_label)
-            buy_button.setEnabled(bool(name) and not acquired and has_capacity)
-            if acquired:
+                buy_button = QPushButton("Acquistato")
+                buy_button.setEnabled(False)
                 buy_button.setStyleSheet(
-                    "QPushButton { "
-                    f"background-color: {PURCHASED_ROW_BACKGROUND}; "
-                    f"color: {PURCHASED_ROW_FOREGROUND}; "
-                    "} "
-                    "QPushButton:disabled { "
-                    f"color: {PURCHASED_ROW_FOREGROUND}; "
-                    "}"
+                    self._status_button_stylesheet(
+                        PURCHASED_ROW_BACKGROUND, PURCHASED_ROW_FOREGROUND
+                    )
                 )
-            elif not has_capacity:
+            elif eliminated:
+                buy_button = QPushButton("Ripristina")
+                buy_button.setEnabled(True)
+                buy_button.setStyleSheet(
+                    self._status_button_stylesheet(
+                        ELIMINATED_ROW_BACKGROUND, ELIMINATED_ROW_FOREGROUND
+                    )
+                )
+                self._connect_row_action(buy_button, self.restore_row, row_id)
+            elif has_capacity:
+                buy_button = QPushButton("Acquista")
+                buy_button.setEnabled(bool(name))
+                self._connect_row_action(buy_button, self.confirm_purchase, row_id)
+            else:
+                buy_button = QPushButton("Posti pieni")
+                buy_button.setEnabled(False)
                 buy_button.setToolTip(
                     f"Raggiunto il massimo di {self._max_slots} giocatori "
                     f"per {self._role}."
                 )
-            self._connect_row_action(buy_button, self.confirm_purchase, row_id)
             self.table.setCellWidget(table_row, 0, buy_button)
 
-            delete_button = QPushButton("Elimina")
-            self._connect_row_action(delete_button, self.delete_row, row_id)
+            if acquired:
+                delete_button = QPushButton("")
+                delete_button.setEnabled(False)
+                delete_button.setStyleSheet(
+                    self._status_button_stylesheet(
+                        PURCHASED_ROW_BACKGROUND, PURCHASED_ROW_FOREGROUND
+                    )
+                )
+            elif eliminated:
+                delete_button = QPushButton("Eliminato")
+                delete_button.setEnabled(False)
+                delete_button.setStyleSheet(
+                    self._status_button_stylesheet(
+                        ELIMINATED_ROW_BACKGROUND, ELIMINATED_ROW_FOREGROUND
+                    )
+                )
+            else:
+                delete_button = QPushButton("Elimina")
+                delete_button.setEnabled(bool(name))
+                self._connect_row_action(delete_button, self.delete_row, row_id)
             self.table.setCellWidget(table_row, 1, delete_button)
 
+            url = player_url(row["Id"], row["Nome"], row["Squadra"])
+            link_button = QPushButton("↗")
+            link_button.setToolTip(
+                "Apri la scheda su Fantacalcio.it"
+                if url
+                else "Dati per il link mancanti"
+            )
+            link_button.setEnabled(url is not None)
+            if url is not None:
+                link_button.clicked.connect(
+                    lambda checked=False, target=url: QDesktopServices.openUrl(
+                        QUrl(target)
+                    )
+                )
+            self.table.setCellWidget(table_row, self._link_column, link_button)
+
             for column_index, column in enumerate(CSV_COLUMNS, start=2):
+                if column_index >= self._link_column:
+                    column_index += 1
                 item = QTableWidgetItem(self._display_value(column, row[column]))
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 if acquired:
                     item.setBackground(QColor(PURCHASED_ROW_BACKGROUND))
                     item.setForeground(QColor(PURCHASED_ROW_FOREGROUND))
+                elif eliminated:
+                    item.setBackground(QColor(ELIMINATED_ROW_BACKGROUND))
+                    item.setForeground(QColor(ELIMINATED_ROW_FOREGROUND))
                 self.table.setItem(table_row, column_index, item)
 
         self.apply_filter(self.search_input.text())
@@ -234,20 +332,25 @@ class AuctionCsvDialog(QDialog):
             return
 
         if self._session.purchase(row_id, price):
-            self.save_button.setText("Salva")
+            self._update_save_button_label()
             self._render_table()
 
     def delete_row(self, row_id: int) -> None:
-        self._session.delete(row_id)
-        self.save_button.setText("Salva")
-        self._render_table()
+        if self._session.eliminate(row_id):
+            self._update_save_button_label()
+            self._render_table()
+
+    def restore_row(self, row_id: int) -> None:
+        if self._session.restore(row_id):
+            self._update_save_button_label()
+            self._render_table()
 
     def save_or_close(self) -> None:
         if self._session.saved_once and not self._session.has_unsaved_changes:
             self.accept()
             return
         try:
-            self._session.save(self._roster_path, self._csv_path)
+            self._session.save(self._roster_path, self._called_path)
         except AuctionSaveError as error:
             QMessageBox.critical(self, "Errore", str(error))
             return

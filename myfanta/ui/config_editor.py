@@ -7,6 +7,7 @@ from pathlib import Path
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QDialog,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -19,6 +20,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..constants import CONFIG_DIR
+from ..paths import ApplicationPaths
 from ..settings import list_config_files, read_config_object, write_config_object
 
 
@@ -44,9 +46,13 @@ class ConfigFilesDialog(QDialog):
         self,
         config_dir: Path = CONFIG_DIR,
         parent: QWidget | None = None,
+        paths: ApplicationPaths | None = None,
     ) -> None:
         super().__init__(parent)
         self._config_dir = config_dir
+        self._paths = (
+            paths if paths is not None else ApplicationPaths(config_dir=config_dir)
+        )
         self.setWindowTitle("Configurazione")
         self.setMinimumWidth(360)
 
@@ -68,6 +74,16 @@ class ConfigFilesDialog(QDialog):
 
         layout.addStretch()
 
+        separator = QFrame()
+        separator.setFrameShape(QFrame.Shape.HLine)
+        separator.setFrameShadow(QFrame.Shadow.Sunken)
+        layout.addWidget(separator)
+
+        reset_button = QPushButton("Ripristina asta")
+        reset_button.setMinimumHeight(36)
+        reset_button.clicked.connect(self.reset_auction)
+        layout.addWidget(reset_button)
+
     def _editor_opener(self, path: Path) -> Callable[[], None]:
         def open_editor() -> None:
             self.open_editor(path)
@@ -85,6 +101,35 @@ class ConfigFilesDialog(QDialog):
             )
             return
         dialog.exec()
+
+    def reset_auction(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Ripristina asta",
+            "Vuoi davvero ripristinare l'asta?\n"
+            "I file giocatori_acquistati.csv e giocatori_chiamati.csv "
+            "verranno eliminati.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self._paths.purchased_players.unlink(missing_ok=True)
+            self._paths.called_players.unlink(missing_ok=True)
+        except OSError as error:
+            QMessageBox.critical(
+                self,
+                "Errore",
+                f"Impossibile ripristinare i dati dell'asta:\n{error}",
+            )
+            return
+        QMessageBox.information(
+            self,
+            "Ripristina asta",
+            "Asta ripristinata. I file dei giocatori acquistati e chiamati "
+            "sono stati eliminati.",
+        )
 
 
 class ConfigFileEditorDialog(QDialog):

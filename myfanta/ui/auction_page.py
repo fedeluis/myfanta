@@ -6,6 +6,7 @@ from pathlib import Path
 import pandas as pd
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -21,12 +22,13 @@ from ..constants import (
     PURCHASED_ROW_BACKGROUND,
     PURCHASED_ROW_FOREGROUND,
 )
-from ..data.storage import read_player_list
+from ..data.storage import read_called_players, read_player_list
 from ..data.studio import read_studio_csv
 from ..formatting import format_credits
 from ..paths import ApplicationPaths
 from ..settings import FasciaScale, read_league_budget
 from .auction import AuctionCsvDialog
+from .auction_management import AuctionManagementDialog
 
 
 class AuctionPage(QWidget):
@@ -66,7 +68,16 @@ class AuctionPage(QWidget):
         self.auction_total_spent_label.setStyleSheet(
             "font-size: 16px; font-weight: 600;"
         )
-        layout.addWidget(self.auction_total_spent_label)
+        spending_layout = QHBoxLayout()
+        spending_layout.addWidget(QLabel(), stretch=1)
+        spending_layout.addWidget(self.auction_total_spent_label)
+        management_area = QHBoxLayout()
+        management_area.addStretch()
+        self.management_button = QPushButton("Gestione asta")
+        self.management_button.clicked.connect(self.open_auction_management)
+        management_area.addWidget(self.management_button)
+        spending_layout.addLayout(management_area, stretch=1)
+        layout.addLayout(spending_layout)
 
         scroll_area = QScrollArea()
         scroll_area.setWidgetResizable(True)
@@ -115,7 +126,10 @@ class AuctionPage(QWidget):
 
     def start_auction(self) -> None:
         try:
-            roster = read_player_list(self.paths.player_list, set(self.composition))
+            roster = read_player_list(
+                self.paths.purchased_players, set(self.composition)
+            )
+            read_called_players(self.paths.called_players, set(self.composition))
             budget = read_league_budget(self.paths.league_rules)
         except (OSError, ValueError, pd.errors.ParserError) as error:
             QMessageBox.critical(
@@ -179,6 +193,28 @@ class AuctionPage(QWidget):
                 )
                 slot_layout.addWidget(empty_slot)
 
+    def open_auction_management(self) -> None:
+        try:
+            roles = set(self.composition)
+            roster = read_player_list(self.paths.purchased_players, roles)
+            called = read_called_players(self.paths.called_players, roles)
+            budget = read_league_budget(self.paths.league_rules)
+        except (OSError, ValueError, pd.errors.ParserError) as error:
+            QMessageBox.critical(
+                self, "Errore", f"Impossibile caricare i dati dell'asta:\n{error}"
+            )
+            return
+
+        dialog = AuctionManagementDialog(
+            roster,
+            called,
+            self.paths.purchased_players,
+            self.paths.called_players,
+            self,
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.refresh_auction_page(dialog.roster, budget)
+
     def open_auction_csv(self, role: str) -> None:
         file_pattern = f"MyFanta_{role}_*.csv"
         while True:
@@ -201,7 +237,12 @@ class AuctionPage(QWidget):
                     )
                 frame = read_studio_csv(csv_path, self.fascia_scale)
                 budget = read_league_budget(self.paths.league_rules)
-                roster = read_player_list(self.paths.player_list, set(self.composition))
+                roster = read_player_list(
+                    self.paths.purchased_players, set(self.composition)
+                )
+                called = read_called_players(
+                    self.paths.called_players, set(self.composition)
+                )
             except (
                 OSError,
                 ValueError,
@@ -222,12 +263,15 @@ class AuctionPage(QWidget):
                 csv_path=csv_path,
                 frame=frame,
                 roster=roster,
-                roster_path=self.paths.player_list,
+                roster_path=self.paths.purchased_players,
                 budget=budget,
                 on_saved=lambda updated_roster: self.refresh_auction_page(
                     updated_roster, budget
                 ),
                 fascia_scale=self.fascia_scale,
                 parent=self,
+                called=called,
+                called_path=self.paths.called_players,
             )
             dialog.exec()
+            return

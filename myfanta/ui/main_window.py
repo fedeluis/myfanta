@@ -70,4 +70,4 @@ class MyFantaWindow(QMainWindow):
         self.pages.setCurrentWidget(self.home_page)
 
     def open_config_editor(self) -> None:
-        ConfigFilesDialog(self.paths.config_dir, self).exec()
+        ConfigFilesDialog(self.paths.config_dir, self, paths=self.paths).exec()
