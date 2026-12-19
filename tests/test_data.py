@@ -259,6 +259,38 @@ class AuctionSessionTests(unittest.TestCase):
             pd.testing.assert_frame_equal(restored, session.roster)
             self.assertEqual(session.pending_purchases, {1: 3})
 
+    def test_saves_entries_in_action_order(self) -> None:
+        frame = pd.DataFrame(
+            [
+                [name, "ABC", 1, 2, 1, 1, 5, "", index]
+                for index, name in enumerate(["Uno", "Due", "Tre", "Quattro"])
+            ],
+            columns=CSV_COLUMNS,
+        )
+        session = AuctionSession(
+            "Portieri", 4, frame, pd.DataFrame(columns=ROSTER_COLUMNS)
+        )
+        session.purchase(1, 1)
+        session.purchase(0, 2)
+        session.eliminate(3)
+        session.eliminate(2)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session.save(Path(temp_dir) / "roster.csv", Path(temp_dir) / "called.csv")
+        self.assertEqual(session.roster["Nome"].tolist(), ["Due", "Uno"])
+        self.assertEqual(session.called["Nome"].tolist(), ["Quattro", "Tre"])
+
+    def test_calling_restored_player_moves_it_to_most_recent(self) -> None:
+        called = pd.DataFrame(
+            [["Portieri", "Bianchi"], ["Attaccanti", "Verdi"]],
+            columns=CALLED_COLUMNS,
+        )
+        session = self.make_session(called=called)
+        session.restore(1)
+        session.eliminate(1)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session.save(Path(temp_dir) / "roster.csv", Path(temp_dir) / "called.csv")
+        self.assertEqual(session.called["Nome"].tolist(), ["Verdi", "Bianchi"])
+
 
 class FormatCreditsTests(unittest.TestCase):
     def test_integer_and_decimal_formatting(self) -> None:

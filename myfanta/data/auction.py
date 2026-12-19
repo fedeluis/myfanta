@@ -13,6 +13,36 @@ class AuctionSaveError(Exception):
     """A save failed; the message describes any unsuccessful rollback."""
 
 
+def save_auction_lists(
+    roster: pd.DataFrame,
+    called: pd.DataFrame,
+    original_roster: pd.DataFrame,
+    roster_path: Path,
+    called_path: Path,
+    writer: Callable[[pd.DataFrame, Path], None] = write_dataframe_csv,
+) -> None:
+    try:
+        writer(roster, roster_path)
+    except (OSError, ValueError) as error:
+        raise AuctionSaveError(
+            f"Impossibile salvare i giocatori acquistati:\n{error}"
+        ) from error
+    try:
+        writer(called, called_path)
+    except (OSError, ValueError) as error:
+        try:
+            writer(original_roster, roster_path)
+        except (OSError, ValueError) as rollback_error:
+            raise AuctionSaveError(
+                f"Impossibile salvare i giocatori chiamati:\n{error}\n\n"
+                "Inoltre non è stato possibile ripristinare i giocatori "
+                f"acquistati:\n{rollback_error}"
+            ) from error
+        raise AuctionSaveError(
+            f"Impossibile salvare i giocatori chiamati:\n{error}"
+        ) from error
+
+
 class AuctionSession:
     def __init__(
         self,
@@ -33,7 +63,7 @@ class AuctionSession:
         )
         self.row_ids = list(range(len(self.frame)))
         self.pending_purchases: dict[int, int] = {}
-        self.pending_eliminations: set[int] = set()
+        self.pending_eliminations: dict[int, None] = {}
         self.pending_restorations: set[tuple[str, str]] = set()
         self.saved_once = False
 
@@ -114,11 +144,7 @@ class AuctionSession:
         name = self.row_name(row_id)
         if not name or self.is_acquired(name) or self.is_eliminated(name):
             return False
-        key = self._player_key(self.role, name)
-        if key in self.pending_restorations:
-            self.pending_restorations.remove(key)
-        else:
-            self.pending_eliminations.add(row_id)
+        self.pending_eliminations[row_id] = None
         return True
 
     def restore(self, row_id: int) -> bool:
@@ -127,13 +153,13 @@ class AuctionSession:
             return False
         key = self._player_key(self.role, name)
         if row_id in self.pending_eliminations:
-            self.pending_eliminations.remove(row_id)
+            del self.pending_eliminations[row_id]
         elif key in self._saved_called_keys():
             self.pending_restorations.add(key)
         else:
             for pending_id in list(self.pending_eliminations):
                 if self._player_key(self.role, self.row_name(pending_id)) == key:
-                    self.pending_eliminations.remove(pending_id)
+                    del self.pending_eliminations[pending_id]
         return True
 
     def save(
@@ -148,8 +174,7 @@ class AuctionSession:
                 "Nome": self.row_name(row_id),
                 "Spesa": self.pending_purchases[row_id],
             }
-            for row_id in self.row_ids
-            if row_id in self.pending_purchases
+            for row_id in self.pending_purchases
         ]
         updated_roster = self.roster.copy()
         if purchases:
@@ -174,9 +199,7 @@ class AuctionSession:
             for role, name in zip(updated_called["Ruolo"], updated_called["Nome"])
         }
         eliminations = []
-        for row_id in self.row_ids:
-            if row_id not in self.pending_eliminations:
-                continue
+        for row_id in self.pending_eliminations:
             name = self.row_name(row_id)
             key = self._player_key(self.role, name)
             if key not in existing_called_keys:
@@ -188,26 +211,14 @@ class AuctionSession:
                 ignore_index=True,
             )
 
-        try:
-            writer(updated_roster, roster_path)
-        except (OSError, ValueError) as error:
-            raise AuctionSaveError(
-                f"Impossibile salvare i giocatori acquistati:\n{error}"
-            ) from error
-        try:
-            writer(updated_called, called_path)
-        except (OSError, ValueError) as error:
-            try:
-                writer(self.roster, roster_path)
-            except (OSError, ValueError) as rollback_error:
-                raise AuctionSaveError(
-                    f"Impossibile salvare i giocatori chiamati:\n{error}\n\n"
-                    "Inoltre non è stato possibile ripristinare i giocatori "
-                    f"acquistati:\n{rollback_error}"
-                ) from error
-            raise AuctionSaveError(
-                f"Impossibile salvare i giocatori chiamati:\n{error}"
-            ) from error
+        save_auction_lists(
+            updated_roster,
+            updated_called,
+            self.roster,
+            roster_path,
+            called_path,
+            writer,
+        )
 
         self.roster = updated_roster
         self.called = updated_called

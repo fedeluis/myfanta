@@ -6,6 +6,11 @@ This application tries to implement and automate the stuff that I have to do in 
 Installa le dipendenze con `python -m pip install -r requirements.txt`, quindi avvia
 l'applicazione con `python main.py` (o equivalentemente `python -m myfanta`).
 
+Le immagini seguenti mostrano l'applicazione con dati di esempio; l'aspetto può
+variare in base al sistema e al tema.
+
+![Schermata iniziale con le modalità Studio, Asta e Configurazione](docs/screenshots/home.png)
+
 ## Struttura del codice
 
 Il codice è organizzato nel pacchetto `myfanta`:
@@ -55,6 +60,8 @@ La percentuale va da 0 a 100, con una cifra decimale inseribile con virgola o pu
 i crediti sono interi da 0 al budget. Puoi cercare per nome, selezionare più righe
 con Ctrl/Shift e applicare a tutte lo stesso valore.
 
+![Modalità Studio con la tabella dei giocatori e i comandi di modifica](docs/screenshots/studio.png)
+
 Il CSV salva entrambe le rappresentazioni: al salvataggio quella non selezionata
 viene ricalcolata per tutte le righe usando il budget corrente. I crediti sono
 arrotondati all'intero più vicino (i mezzi per eccesso), senza superare il budget;
@@ -86,6 +93,19 @@ residuo complessivo, aggiornandoli a ogni salvataggio. Gli acquisti sono evidenz
 in verde oliva. Nella finestra principale sono visibili i crediti spesi totali e,
 per ciascun ruolo, la spesa e la percentuale del budget utilizzato. **Salva e chiudi**
 torna alla pagina dell'asta.
+
+![Schermata dell'asta con rosa, ruoli e crediti spesi](docs/screenshots/asta.png)
+
+![Tabella dell'asta con giocatori acquistati, chiamati e disponibili](docs/screenshots/asta-giocatori.png)
+
+Con **Gestione asta** puoi rimuovere chiamate e acquisti registrati, senza aprire
+un CSV di studio. La tabella mostra prima i chiamati e poi gli acquistati, in
+ordine inverso di registrazione. **Elimina** prepara la rimozione; **Conferma**
+la salva e aggiorna rosa e crediti, mentre **Chiudi senza salvare** la annulla.
+Per i dati registrati prima di questa funzione, l'ordine disponibile è quello
+delle righe nei file e può non rispecchiare l'ordine effettivo delle operazioni.
+
+![Gestione asta con giocatori chiamati e acquistati e pulsanti di eliminazione](docs/screenshots/gestione-asta.png)
 
 Il pulsante ↗ alla colonna **Link** apre la scheda del giocatore su Fantacalcio.it;
 è disabilitato quando mancano i dati necessari per costruire il collegamento.

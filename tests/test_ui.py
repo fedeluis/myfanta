@@ -25,12 +25,16 @@ from myfanta.constants import (
     CSV_COLUMNS,
     ELIMINATED_ROW_BACKGROUND,
     ELIMINATED_ROW_FOREGROUND,
+    ROSTER_COLUMNS,
     STUDIO_COLUMNS,
 )
+from myfanta.data.auction import AuctionSaveError, AuctionSession
+from myfanta.data.storage import read_called_players, read_player_list
 from myfanta.data.studio import read_studio_csv
 from myfanta.paths import ApplicationPaths
 from myfanta.settings import read_config_object
 from myfanta.ui.auction import AuctionCsvDialog, player_url
+from myfanta.ui.auction_management import AuctionManagementDialog
 from myfanta.ui.config_editor import ConfigFileEditorDialog, ConfigFilesDialog
 from myfanta.ui.main_window import MyFantaWindow
 
@@ -38,6 +42,109 @@ from myfanta.ui.main_window import MyFantaWindow
 def setUpModule() -> None:
     global app  # noqa: PLW0603 - keep a single QApplication for the Qt tests
     app = QApplication.instance() or QApplication([])
+
+
+class AuctionManagementTests(unittest.TestCase):
+    def test_remove_confirm_updates_files_and_auction_page(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config = root / "config"
+            config.mkdir()
+            (config / "composizione_squadra.json").write_text('{"Portieri": 3}')
+            (config / "fasce.json").write_text('{"1": "uno"}')
+            (config / "regole_lega.json").write_text('{"budget": 100}')
+            paths = ApplicationPaths(config, root / "data")
+            paths.data_dir.mkdir()
+            pd.DataFrame(
+                [["Portieri", "Acquisto vecchio", 10], ["Portieri", "Acquisto", 20]],
+                columns=ROSTER_COLUMNS,
+            ).to_csv(paths.purchased_players, index=False)
+            pd.DataFrame(
+                [["Portieri", "Chiamato vecchio"], ["Portieri", "Chiamato"]],
+                columns=CALLED_COLUMNS,
+            ).to_csv(paths.called_players, index=False)
+            window = MyFantaWindow(paths)
+            window.auction_button.click()
+
+            def manage(dialog: AuctionManagementDialog) -> int:
+                self.assertEqual(
+                    [
+                        (dialog.table.item(i, 0).text(), dialog.table.item(i, 1).text())
+                        for i in range(dialog.table.rowCount())
+                    ],
+                    [
+                        ("Chiamato", "Chiamato"),
+                        ("Chiamato", "Chiamato vecchio"),
+                        ("Acquistato", "Acquisto"),
+                        ("Acquistato", "Acquisto vecchio"),
+                    ],
+                )
+                dialog.table.cellWidget(0, 2).click()
+                dialog.table.cellWidget(1, 2).click()
+                self.assertEqual(len(pd.read_csv(paths.called_players)), 2)
+                self.assertEqual(len(pd.read_csv(paths.purchased_players)), 2)
+                dialog.confirm_button.click()
+                return dialog.result()
+
+            with patch.object(AuctionManagementDialog, "exec", manage):
+                window.auction_page.management_button.click()
+            self.assertEqual(
+                pd.read_csv(paths.called_players)["Nome"].tolist(), ["Chiamato vecchio"]
+            )
+            self.assertEqual(
+                pd.read_csv(paths.purchased_players)["Nome"].tolist(),
+                ["Acquisto vecchio"],
+            )
+            self.assertIn(
+                "10 / 100", window.auction_page.auction_total_spent_label.text()
+            )
+            self.assertEqual(
+                window.auction_page.auction_column_headers["Portieri"].text(),
+                "Portieri (1/3)",
+            )
+            frame = pd.DataFrame(
+                [
+                    [name, "ABC", 1, 2, 1, 1, 5, "", index]
+                    for index, name in enumerate(["Chiamato", "Acquisto"])
+                ],
+                columns=CSV_COLUMNS,
+            )
+            session = AuctionSession(
+                "Portieri",
+                3,
+                frame,
+                read_player_list(paths.purchased_players, {"Portieri"}),
+                read_called_players(paths.called_players, {"Portieri"}),
+            )
+            self.assertTrue(session.purchase(0, 3))
+            self.assertTrue(session.purchase(1, 4))
+
+    def test_close_discards_changes_and_failed_save_keeps_dialog_open(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            roster_path = Path(temp_dir) / "roster.csv"
+            called_path = Path(temp_dir) / "called.csv"
+            roster = pd.DataFrame([["Portieri", "Uno", 5]], columns=ROSTER_COLUMNS)
+            called = pd.DataFrame([["Portieri", "Due"]], columns=CALLED_COLUMNS)
+            roster.to_csv(roster_path, index=False)
+            called.to_csv(called_path, index=False)
+            dialog = AuctionManagementDialog(roster, called, roster_path, called_path)
+            dialog.show()
+            dialog.table.cellWidget(0, 2).click()
+            dialog.table.cellWidget(0, 2).click()
+            with (
+                patch(
+                    "myfanta.ui.auction_management.save_auction_lists",
+                    side_effect=AuctionSaveError("errore"),
+                ),
+                patch("myfanta.ui.auction_management.QMessageBox.critical") as critical,
+            ):
+                dialog.confirm_button.click()
+            critical.assert_called_once()
+            self.assertTrue(dialog.isVisible())
+            self.assertEqual(dialog.table.rowCount(), 0)
+            dialog.close_button.click()
+            pd.testing.assert_frame_equal(pd.read_csv(roster_path), roster)
+            pd.testing.assert_frame_equal(pd.read_csv(called_path), called)
 
 
 class MainWindowTests(unittest.TestCase):

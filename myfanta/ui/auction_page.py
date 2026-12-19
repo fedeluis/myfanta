@@ -6,6 +6,7 @@ from pathlib import Path
 import pandas as pd
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -27,6 +28,7 @@ from ..formatting import format_credits
 from ..paths import ApplicationPaths
 from ..settings import FasciaScale, read_league_budget
 from .auction import AuctionCsvDialog
+from .auction_management import AuctionManagementDialog
 
 
 class AuctionPage(QWidget):
@@ -66,7 +68,16 @@ class AuctionPage(QWidget):
         self.auction_total_spent_label.setStyleSheet(
             "font-size: 16px; font-weight: 600;"
         )
-        layout.addWidget(self.auction_total_spent_label)
+        spending_layout = QHBoxLayout()
+        spending_layout.addWidget(QLabel(), stretch=1)
+        spending_layout.addWidget(self.auction_total_spent_label)
+        management_area = QHBoxLayout()
+        management_area.addStretch()
+        self.management_button = QPushButton("Gestione asta")
+        self.management_button.clicked.connect(self.open_auction_management)
+        management_area.addWidget(self.management_button)
+        spending_layout.addLayout(management_area, stretch=1)
+        layout.addLayout(spending_layout)
 
         scroll_area = QScrollArea()
         scroll_area.setWidgetResizable(True)
@@ -181,6 +192,28 @@ class AuctionPage(QWidget):
                     "border: 1px dashed #b8b8b8;"
                 )
                 slot_layout.addWidget(empty_slot)
+
+    def open_auction_management(self) -> None:
+        try:
+            roles = set(self.composition)
+            roster = read_player_list(self.paths.purchased_players, roles)
+            called = read_called_players(self.paths.called_players, roles)
+            budget = read_league_budget(self.paths.league_rules)
+        except (OSError, ValueError, pd.errors.ParserError) as error:
+            QMessageBox.critical(
+                self, "Errore", f"Impossibile caricare i dati dell'asta:\n{error}"
+            )
+            return
+
+        dialog = AuctionManagementDialog(
+            roster,
+            called,
+            self.paths.purchased_players,
+            self.paths.called_players,
+            self,
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.refresh_auction_page(dialog.roster, budget)
 
     def open_auction_csv(self, role: str) -> None:
         file_pattern = f"MyFanta_{role}_*.csv"
